@@ -1,0 +1,48 @@
+<?php
+
+/**
+ * Gatherly production host configuration template.
+ * Copy this file to local.php on the hosting account, then replace required
+ * values with credentials issued by the host/payment provider.
+ * Never commit or include the completed local.php in a public release archive.
+ */
+$productionEnvironment = [
+    'APP_ENV' => 'production',
+    'FRONTEND_URL' => 'https://gatherly.com.ng',
+    'URLROOT' => 'https://apiv.gatherly.com.ng',
+    'DB_HOST' => 'localhost',
+    'DB_NAME' => 'REPLACE_WITH_CPANEL_DATABASE_NAME',
+    'DB_USER' => 'REPLACE_WITH_CPANEL_DATABASE_USER',
+    'DB_PASS' => 'REPLACE_WITH_STRONG_DATABASE_PASSWORD',
+    'JWT_SECRET' => 'REPLACE_WITH_UNIQUE_RANDOM_SECRET_AT_LEAST_64_CHARACTERS',
+    'SUBSCRIPTION_TRIAL_DAYS' => '30',
+    'ANNUAL_DISCOUNT_PERCENT' => '12',
+    'BACHS_ENV' => 'production',
+    'BACHS_BASE_URL' => 'https://api.bachs.io',
+    'BACHS_API_KEY' => 'REPLACE_WITH_LIVE_BACHS_SECRET_KEY',
+    'BACHS_WEBHOOK_SECRET' => 'REPLACE_WITH_LIVE_BACHS_WEBHOOK_SECRET',
+
+    // Optional during initial API boot; configure before enabling email workflows.
+    'SMTP_HOST' => '',
+    'SMTP_PORT' => '587',
+    'SMTP_USER' => '',
+    'SMTP_PASS' => '',
+    'SMTP_FROM_EMAIL' => '',
+    'SMTP_FROM_NAME' => 'Gatherly',
+];
+
+$requiredProductionKeys = ['DB_NAME', 'DB_USER', 'DB_PASS', 'JWT_SECRET', 'BACHS_API_KEY', 'BACHS_WEBHOOK_SECRET'];
+foreach ($requiredProductionKeys as $requiredKey) {
+    if (strpos($productionEnvironment[$requiredKey], 'REPLACE_') === 0) {
+        throw new RuntimeException('Production configuration is incomplete. Replace required placeholders in app/config/local.php.');
+    }
+}
+if (strlen($productionEnvironment['JWT_SECRET']) < 32) {
+    throw new RuntimeException('JWT_SECRET must contain at least 32 characters.');
+}
+
+foreach ($productionEnvironment as $name => $value) {
+    putenv($name . '=' . $value);
+    $_ENV[$name] = $value;
+    $_SERVER[$name] = $value;
+}

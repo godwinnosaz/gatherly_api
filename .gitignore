@@ -1,0 +1,24 @@
+﻿# Environment and machine-local configuration
+/.env
+/.env.*
+!/.env.example
+/app/config/local.php
+/app/config/integration_test.local.php
+
+# Runtime data and logs
+/logs/
+/storage/logs/
+*.log
+/public/error_log
+
+# Temporary setup and diagnostic files
+/scripts/platform_owner_setup_key.txt
+/public/platform_owner_setup.php
+/public/temp_run_sql.php
+
+# Local database snapshots and generated archives
+/app/database/uxxogqnd_gatherly_db.sql
+/app.zip
+/app/controllers.zip
+/app/views.zip
+/app/helpers/vendor.zip

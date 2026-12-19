@@ -1955,7 +1955,13 @@ return $response;
         return $this->authSessionModel;
     }
 
-    protected function createSessionToken(string $scope, array $identity, int $ttl): string
+    protected function getRolePermissionService()
+    {
+        require_once APPROOT . '/services/RolePermissionService.php';
+        return new RolePermissionService();
+    }
+
+    protected function createSessionToken(string $scope, array $identity, int $ttl, ?int $activeRoleAssignmentId = null): string
     {
         if (!in_array($scope, ['tenant', 'platform'], true)) {
             throw new InvalidArgumentException('Invalid authentication scope');
@@ -1980,6 +1986,7 @@ return $response;
             'tenant_id' => $scope === 'tenant' ? $identity['tenant_id'] : null,
             'user_id' => $scope === 'tenant' ? $identity['user_id'] : null,
             'platform_user_id' => $scope === 'platform' ? $identity['platform_user_id'] : null,
+            'active_role_assignment_id' => $scope === 'tenant' ? $activeRoleAssignmentId : null,
             'jti_hash' => hash('sha256', $jti),
             'expires_at' => $expiresAt,
         ];
@@ -2045,7 +2052,7 @@ return $response;
                 throw new UnexpectedValueException('Platform tokens cannot be used on tenant-scoped endpoints');
             }
 
-            foreach (['user_id', 'tenant_id', 'role', 'iat', 'exp', 'sid', 'jti'] as $claim) {
+            foreach (['user_id', 'tenant_id', 'iat', 'exp', 'sid', 'jti'] as $claim) {
                 if (!isset($claims->{$claim}) || $claims->{$claim} === '') {
                     throw new UnexpectedValueException('Required token claim missing');
                 }
@@ -2060,7 +2067,6 @@ return $response;
             $user = $this->userModel->getAuthenticatedUser($claims->user_id, $claims->tenant_id);
             if (
                 !$user
-                || (string) $user->role !== (string) $claims->role
                 || Authorization::isPlatformRole($user->role)
             ) {
                 throw new UnexpectedValueException('Authenticated identity could not be resolved');
@@ -2071,13 +2077,26 @@ return $response;
                 throw new UnexpectedValueException('Authenticated tenant could not be resolved');
             }
 
-            if (!$this->getAuthSessionModel()->findActive(
+            $activeSession = $this->getAuthSessionModel()->findActive(
                 'tenant',
                 (string) $claims->sid,
                 hash('sha256', (string) $claims->jti),
                 ['user_id' => (string) $user->user_id, 'tenant_id' => (string) $tenant->tenant_id]
-            )) {
+            );
+            if (!$activeSession) {
                 throw new UnexpectedValueException('Authentication session is no longer active');
+            }
+
+            $roleService = $this->getRolePermissionService();
+            $activeAssignment = !empty($activeSession->active_role_assignment_id)
+                ? $roleService->getAssignment(
+                    (string) $tenant->tenant_id,
+                    (string) $user->user_id,
+                    (int) $activeSession->active_role_assignment_id
+                )
+                : null;
+            if (!$activeAssignment) {
+                throw new UnexpectedValueException('No active role assignment is attached to this session');
             }
 
             $this->authenticatedContext = [
@@ -2085,7 +2104,9 @@ return $response;
                 'tenant' => $tenant,
                 'user_id' => (string) $user->user_id,
                 'tenant_id' => (string) $tenant->tenant_id,
-                'role' => $user->role,
+                'role' => $activeAssignment->role_key,
+                'assignment' => $activeAssignment,
+                'permissions' => $activeAssignment->permissions,
                 'claims' => $claims,
                 'accessible_branches' => null
             ];
@@ -2118,10 +2139,9 @@ return $response;
     {
         $context = $this->getAuthenticatedContext();
         if ($context['accessible_branches'] === null) {
-            $context['accessible_branches'] = $this->userModel->getAccessibleBranches(
-                $context['user_id'],
-                $context['tenant_id'],
-                $context['role']
+            $context['accessible_branches'] = $this->getRolePermissionService()->getAccessibleBranchesForAssignment(
+                $context['assignment'],
+                $context['tenant_id']
             );
             $this->authenticatedContext = $context;
         }
@@ -2131,12 +2151,10 @@ return $response;
     public function requireBranchAccess($branchId)
     {
         $context = $this->getAuthenticatedContext();
-        if (!is_string($branchId) || trim($branchId) === '' || !$this->userModel->userCanAccessBranch(
-            $context['user_id'],
-            $context['tenant_id'],
-            $context['role'],
+        if (!is_string($branchId) || trim($branchId) === '' || !$this->getRolePermissionService()->canAccessBranch(
+            $context['assignment'],
             trim($branchId)
-        )) {
+        ) || !$this->userModel->getBranchById(trim($branchId), $context['tenant_id'])) {
             ResponseHelper::error('Branch not found or access denied', 404);
         }
 
@@ -2161,14 +2179,16 @@ return $response;
         $branchId = $this->getRequestedBranchId();
 
         if (!empty($branchId)) {
-            if (!$this->userModel->userCanAccessBranch($userId, $tenantId, $role, $branchId)) {
+            $context = $this->getAuthenticatedContext();
+            if (!$this->getRolePermissionService()->canAccessBranch($context['assignment'], $branchId)) {
                 ResponseHelper::error('Branch not found or access denied', 403);
             }
             return $this->userModel->getBranchById($branchId, $tenantId);
         }
 
         // No branch specified in request
-        if (!Authorization::canAccessAllTenantBranches($role)) {
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
             $accessible = $this->getAccessibleBranches();
             if (empty($accessible)) {
                 ResponseHelper::error('No authorized branch assigned to this account', 403);
@@ -2196,8 +2216,8 @@ return $response;
             return null;
         }
 
-        $userId = $userData->user_id ?? $userData->id;
-        if (!$this->userModel->userCanAccessBranch($userId, $userData->tenant_id, $userData->role, $branchId)) {
+        $context = $this->getAuthenticatedContext();
+        if (!$this->getRolePermissionService()->canAccessBranch($context['assignment'], $branchId)) {
             ResponseHelper::error('Branch not found or access denied', 403);
         }
 
@@ -2215,8 +2235,8 @@ return $response;
 
     public function authorizeAction($action)
     {
-        $role = $this->getAuthenticatedRole();
-        if (!Authorization::can($role, $action)) {
+        $context = $this->getAuthenticatedContext();
+        if (!$this->getRolePermissionService()->hasPermission($context['assignment'] ?? null, (string) $action)) {
             ResponseHelper::error('Unauthorized', 403);
         }
         return true;
@@ -2226,6 +2246,21 @@ return $response;
     {
         if ($branchId === null || trim((string) $branchId) === '') {
             return;
+        }
+
+        $context = $this->getAuthenticatedContext();
+        $branch = $this->userModel->getBranchById(
+            trim((string) $branchId),
+            $context['tenant_id']
+        );
+        if (
+            !$branch
+            || !$this->getRolePermissionService()->canAccessBranch(
+                $context['assignment'],
+                (string) $branch->branch_id
+            )
+        ) {
+            ResponseHelper::error('Branch not found or access denied', 403);
         }
 
         if (!$this->userModel->supportsBranchScopedFinanceData((bool) $requireAccountBranch)) {

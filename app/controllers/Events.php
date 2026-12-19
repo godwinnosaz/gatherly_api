@@ -7,9 +7,22 @@ class Events extends Controller
         parent::__construct();
     }
 
+    private function requireTenantEventScope(): void
+    {
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Event operations currently require an organization-wide role assignment', 403);
+        }
+    }
+
     public function index()
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('events.view');
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Event listings currently require an organization-wide role assignment', 403);
+        }
         $page = isset($_GET['page']) ? max(1, (int)$_GET['page']) : null;
         $limit = isset($_GET['limit']) ? min(200, max(1, (int)$_GET['limit'])) : null;
 
@@ -38,6 +51,7 @@ class Events extends Controller
     public function create()
     {
         $userData = $this->RouteProtecion();
+        $this->requireTenantEventScope();
         $this->requireActiveSubscription();
         $this->authorizeAction('events.create');
         $data = $this->getData();
@@ -76,6 +90,7 @@ class Events extends Controller
     public function update($id = null)
     {
         $userData = $this->RouteProtecion();
+        $this->requireTenantEventScope();
         $this->requireActiveSubscription();
         $this->authorizeAction('events.create');
 
@@ -122,6 +137,11 @@ class Events extends Controller
     public function show($id = null)
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('events.view');
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Event details currently require an organization-wide role assignment', 403);
+        }
         if (!$id) ResponseHelper::error('Event ID required', 400);
         $event = $this->userModel->getEventById($id, $userData->tenant_id);
         if (!$event) ResponseHelper::error('Event not found or access denied', 404);
@@ -235,6 +255,7 @@ class Events extends Controller
     public function attendance($eventId = null)
     {
         $userData = $this->RouteProtecion();
+        $this->requireTenantEventScope();
         if (!$eventId) ResponseHelper::error('Event ID required', 400);
 
         $event = $this->userModel->getEventById($eventId, $userData->tenant_id);
@@ -248,6 +269,7 @@ class Events extends Controller
     public function registrations($eventId = null)
     {
         $userData = $this->RouteProtecion();
+        $this->requireTenantEventScope();
         if (!$eventId) {
             ResponseHelper::error('Event ID required', 400);
         }
@@ -301,6 +323,7 @@ class Events extends Controller
     public function checkIn()
     {
         $userData = $this->RouteProtecion();
+        $this->requireTenantEventScope();
         $this->authorizeAction('events.checkin');
         $data = $this->getData();
         if (empty($data['member_id']) || empty($data['event_id'])) {
@@ -333,6 +356,7 @@ class Events extends Controller
     public function checkInGuest()
     {
         $userData = $this->RouteProtecion();
+        $this->requireTenantEventScope();
         $this->authorizeAction('events.checkin');
         $data = $this->getData();
         if (empty($data['event_id']) || empty($data['registration_id'])) {

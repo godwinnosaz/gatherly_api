@@ -104,4 +104,10 @@ define('MAIL_FROM_NAME', SMTP_FROM_NAME);
 
 // Global variables (FCM)
 $GLOBALS['fcmServiceAccount'] = [];
+
+// One-time Platform Owner bootstrap verifier. Configure only in the hosting environment.
+// local.php may already define constants in older host configurations; avoid a duplicate-constant fatal.
+if (!defined('PLATFORM_OWNER_SETUP_KEY_SHA256')) {
+    define('PLATFORM_OWNER_SETUP_KEY_SHA256', (string) $env('PLATFORM_OWNER_SETUP_KEY_SHA256', ''));
+}
 ?>

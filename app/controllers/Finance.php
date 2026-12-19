@@ -7,6 +7,14 @@ class Finance extends Controller
         parent::__construct();
     }
 
+    private function requireTenantFinanceManagement(): void
+    {
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Finance structure management requires an organization-wide role assignment', 403);
+        }
+    }
+
     /**
      * GET /api/finance/transactions
      * Retrieve a list of financial transactions (income and expenses).
@@ -14,7 +22,7 @@ class Finance extends Controller
     public function transactions()
     {
         $userData = $this->RouteProtecion();
-        $this->authorizeAction('finance.account.manage');
+        $this->authorizeAction('finance.view');
         $page = isset($_GET['page']) ? max(1, (int)$_GET['page']) : null;
         $limit = isset($_GET['limit']) ? min(200, max(1, (int)$_GET['limit'])) : null;
         $type = isset($_GET['type']) ? trim((string)$_GET['type']) : null;
@@ -170,7 +178,7 @@ class Finance extends Controller
     public function receipt($transactionId = null)
     {
         $userData = $this->RouteProtecion();
-        $this->authorizeAction('finance.account.manage');
+        $this->authorizeAction('finance.view');
         $branch = $this->getEffectiveBranchContext(false);
         $branchId = $branch ? $branch->branch_id : null;
         $this->requireFinanceBranchScope($branchId);
@@ -237,7 +245,7 @@ class Finance extends Controller
     public function summary()
     {
         $userData = $this->RouteProtecion();
-        $this->authorizeAction('finance.account.manage');
+        $this->authorizeAction('finance.view');
         $branch = $this->getEffectiveBranchContext(true);
         $branchId = $branch ? $branch->branch_id : null;
         $this->requireFinanceBranchScope($branchId, true);
@@ -283,6 +291,7 @@ class Finance extends Controller
 
     private function listCategories($userData)
     {
+        $this->authorizeAction('finance.view');
         $categories = $this->userModel->getFinanceCategories($userData->tenant_id);
         
         $grouped = [
@@ -304,6 +313,7 @@ class Finance extends Controller
     private function createCategory($userData)
     {
         $this->authorizeAction('finance.account.manage');
+        $this->requireTenantFinanceManagement();
         $data = $this->getData();
         if (empty($data['name']) || empty($data['type'])) {
             ResponseHelper::error('Category name and type are required', 400);
@@ -325,6 +335,7 @@ class Finance extends Controller
     private function updateCategory($id, $userData)
     {
         $this->authorizeAction('finance.account.manage');
+        $this->requireTenantFinanceManagement();
         if (!$id) {
             ResponseHelper::error('Category ID is required', 400);
         }
@@ -358,6 +369,7 @@ class Finance extends Controller
     private function deleteCategory($id, $userData)
     {
         $this->authorizeAction('finance.account.manage');
+        $this->requireTenantFinanceManagement();
         if (!$id) {
             ResponseHelper::error('Category ID is required', 400);
         }

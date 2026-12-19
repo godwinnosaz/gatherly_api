@@ -77,7 +77,74 @@ $checks['branch assignment query verifies user tenant and active membership'] = 
     && strpos($userModelSource, 'ub.status = \'active\' AND b.status = \'active\'') !== false;
 $checks['chat message read checks tenant and participant'] = strpos($userModelSource, 'c.chat_id = :cid AND c.tenant_id = :tid AND (c.user_id_1 = :uid1 OR c.user_id_2 = :uid2)') !== false;
 $checks['chat sender identity comes from auth context'] = strpos($usersControllerSource, 'savePersonalMessage($data, $user[\'user_id\'], $user[\'tenant_id\'])') !== false;
-$checks['role target is resolved in authenticated tenant'] = strpos($rolesControllerSource, 'getAuthenticatedUser($userId, $tenantId)') !== false;
+$roleServiceSource = file_get_contents(dirname(__DIR__) . '/app/services/RolePermissionService.php');
+$authControllerSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Auth.php');
+$authSessionSource = file_get_contents(dirname(__DIR__) . '/app/models/AuthSession.php');
+$controllerSource = file_get_contents(dirname(__DIR__) . '/app/libraries/Controller.php');
+$checks['role target is resolved by tenant-scoped RBAC assignment service'] = strpos($roleServiceSource, "WHERE tenant_id = :tenant_id AND user_id = :user_id AND status = 'active'") !== false
+    && strpos($rolesControllerSource, 'assignRole(') !== false;
+$checks['only church Super Admin can manage role definitions and assignments'] = strpos($rolesControllerSource, "role_key ?? null) !== 'super_admin'") !== false
+    && strpos($roleServiceSource, "Only this church") !== false;
+$checks['role permission assignment rejects non-delegable and platform permissions'] = strpos($roleServiceSource, "permission_key <> 'roles.manage'") !== false
+    && strpos($roleServiceSource, "permission_key NOT LIKE 'platform.%'") !== false
+    && strpos($roleServiceSource, "is_tenant_assignable = 1") !== false;
+$checks['tenant authentication resolves authority from active server-side session assignment'] = strpos($authSessionSource, 'active_role_assignment_id') !== false
+    && strpos($controllerSource, 'getSessionAssignment') === false
+    && strpos($controllerSource, 'activeSession->active_role_assignment_id') !== false
+    && strpos($controllerSource, "getAssignment(") !== false
+    && strpos($controllerSource, '(string) $user->role !== (string) $claims->role') === false;
+$checks['tenant login exposes available role assignments and switch endpoint'] = strpos($authControllerSource, 'requires_role_selection') !== false
+    && strpos($authControllerSource, 'function switchRole()') !== false
+    && strpos($authControllerSource, 'setActiveAssignment(') !== false;
+$checks['role assignment revocation protects the last Super Admin and is audited'] = strpos($roleServiceSource, 'The last active Super Admin cannot be removed') !== false
+    && strpos($roleServiceSource, "'role.revoked'") !== false
+    && strpos($roleServiceSource, "'role.assigned'") !== false;
+$checks['current Super Admin session cannot revoke its own active role assignment'] = strpos($roleServiceSource, 'A Super Admin cannot revoke the role assignment used by the current session') !== false
+    && strpos($roleServiceSource, '$targetUserId === $actorUserId && $assignmentId === $actorAssignmentId') !== false;
+$checks['new tenant role templates use fixed application defaults, never another tenant permissions'] = strpos($roleServiceSource, 'seedDefaultRolePermissions(') !== false
+    && strpos($roleServiceSource, 'Never copy another tenant\'s role permissions') !== false
+    && strpos($roleServiceSource, 'source_role.tenant_id <> :source_tenant') === false;
+$branchControllerSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Branches.php');
+$legacyBranchInvitationMigrationSource = file_get_contents(dirname(__DIR__) . '/app/database/migrations/032_super_admin_only_branch_admin_invitations.sql');
+$inviteAdminStart = strpos($branchControllerSource, 'public function inviteAdmin(');
+$inviteCoordinatorStart = strpos($branchControllerSource, 'public function inviteCoordinator(');
+$inviteAdminSource = ($inviteAdminStart !== false && $inviteCoordinatorStart !== false)
+    ? substr($branchControllerSource, $inviteAdminStart, $inviteCoordinatorStart - $inviteAdminStart)
+    : '';
+$regionsControllerSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Regions.php');
+$branchScopeMigrationSource = file_get_contents(dirname(__DIR__) . '/app/database/migrations/028_preserve_branch_and_region_role_scopes.sql');
+$regionalRoleMigrationSource = file_get_contents(dirname(__DIR__) . '/app/database/migrations/029_regional_supervisor_role.sql');
+$regionInvitationMigrationSource = file_get_contents(dirname(__DIR__) . '/app/database/migrations/030_region_scoped_invitations.sql');
+$checks['branch endpoints use active role assignment scope instead of legacy role strings'] = strpos($branchControllerSource, 'requireBranchAccess(') !== false
+    && strpos($branchControllerSource, 'userCanAccessBranch(') === false
+    && strpos($branchControllerSource, 'Authorization::canAccessAllTenantBranches(') === false;
+$checks['member branch access is constrained by resolved assignment scope'] = strpos($membersControllerSource, "getAuthenticatedContext()") !== false
+    && strpos($membersControllerSource, "getAccessibleBranches()") !== false
+    && strpos($membersControllerSource, 'Authorization::canAccessMemberBranches(') === false;
+$checks['regional access uses active region-scoped role assignments'] = strpos($regionsControllerSource, 'canAccessRegion(') !== false
+    && strpos($regionsControllerSource, 'userCanAccessRegion(') === false
+    && strpos($regionsControllerSource, 'regional_supervisor') !== false;
+$checks['regional supervisor role is seeded with scoped permission bundle'] = strpos($regionalRoleMigrationSource, "'regional_supervisor'") !== false
+    && strpos($regionalRoleMigrationSource, "'regions.view'") !== false
+    && strpos($regionalRoleMigrationSource, "'network.overview'") !== false;
+$checks['legacy branch and region memberships are migrated to limited scopes'] = strpos($branchScopeMigrationSource, "'tenant_restricted'") !== false
+    && strpos($branchScopeMigrationSource, "'branch'") !== false
+    && strpos($branchScopeMigrationSource, "'region'") !== false
+    && strpos($branchScopeMigrationSource, 'user_branches') !== false
+    && strpos($branchScopeMigrationSource, 'user_regions') !== false;
+$checks['region-scoped invitations are supported by schema'] = strpos($regionInvitationMigrationSource, "'region'") !== false;
+$checks['custom role invitations persist role ID and scope and are accepted transactionally'] = strpos($userModelSource, '$this->db->beginTransaction();') !== false
+    && strpos($userModelSource, 'UPDATE invitations') !== false
+    && strpos($userModelSource, "'scope_type'") !== false
+    && strpos($rolesControllerSource, 'function invite()') !== false;
+$checks['role manager can list assignments for revocation'] = strpos($rolesControllerSource, 'function assignments()') !== false
+    && strpos($roleServiceSource, 'listTenantAssignments(') !== false;
+$checks['legacy branch administrator invitations are Super Admin-only and non-delegable'] = strpos($inviteAdminSource, "role_key ?? null) !== 'super_admin'") !== false
+    && !Authorization::can('fellowship_coordinator', 'branches.invite_admin')
+    && Authorization::can('super_admin', 'branches.invite_admin')
+    && strpos($roleServiceSource, "'branches.invite_admin'") === false
+    && strpos($legacyBranchInvitationMigrationSource, 'is_tenant_assignable = 0') !== false
+    && strpos($legacyBranchInvitationMigrationSource, "tr.role_key <> 'super_admin'") !== false;
 $checks['event RSVP validates user-to-member relationship'] = strpos($userModelSource, 'getMemberForUser($userId, $tenantId)') !== false;
 $checks['event check-in validates both entities before authorization'] = strpos($eventsControllerSource, 'getEventById($data[\'event_id\'], $userData->tenant_id)') !== false
     && strpos($eventsControllerSource, 'getMemberById($data[\'member_id\'], $userData->tenant_id)') !== false;
@@ -174,6 +241,26 @@ $checks['follow-up controller actions require dedicated RBAC permissions'] = str
 $checks['follow-up immediate execution resolves audience and dispatches via SmsMessageService'] = strpos($followUpServiceSource, 'resolveAudienceMemberIds') !== false
     && strpos($followUpServiceSource, '$this->smsService->send') !== false
     && strpos($followUpServiceSource, 'idempotency_key') !== false;
+
+$eventsControllerSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Events.php');
+$attendanceControllerSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Attendance.php');
+$financeControllerSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Finance.php');
+$reportsControllerSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Reports.php');
+$departmentsControllerSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Departments.php');
+$readPermissionsMigrationSource = file_get_contents(dirname(__DIR__) . '/app/database/migrations/031_dynamic_role_read_permissions.sql');
+$checks['member, event, attendance, finance and report reads require explicit permissions'] = strpos($membersControllerSource, "authorizeAction('members.view')") !== false
+    && strpos($eventsControllerSource, "authorizeAction('events.view')") !== false
+    && strpos($attendanceControllerSource, "authorizeAction('attendance.view')") !== false
+    && strpos($financeControllerSource, "authorizeAction('finance.view')") !== false
+    && strpos($reportsControllerSource, "authorizeAction('reports.view')") !== false;
+$checks['unscoped event operations reject branch and region assignments'] = strpos($eventsControllerSource, 'requireTenantEventScope()') !== false;
+$checks['department operations require explicit manage permission and tenant scope'] = strpos($departmentsControllerSource, "authorizeAction('departments.manage')") !== false
+    && strpos($departmentsControllerSource, 'requireTenantDepartmentManager()') !== false;
+$checks['read permission catalogue is seeded for tenant role templates'] = strpos($readPermissionsMigrationSource, "'members.view'") !== false
+    && strpos($readPermissionsMigrationSource, "'events.view'") !== false
+    && strpos($readPermissionsMigrationSource, "'attendance.view'") !== false
+    && strpos($readPermissionsMigrationSource, "'finance.view'") !== false
+    && strpos($readPermissionsMigrationSource, "'reports.view'") !== false;
 
 $failed = [];
 foreach ($checks as $name => $passed) {

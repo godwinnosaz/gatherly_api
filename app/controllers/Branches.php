@@ -13,6 +13,7 @@ class Branches extends Controller
             return $this->create();
         }
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('branches.view');
 
         $page = isset($_GET['page']) ? max(1, (int)$_GET['page']) : null;
         $limit = isset($_GET['limit']) ? min(250, max(1, (int)$_GET['limit'])) : null;
@@ -20,8 +21,10 @@ class Branches extends Controller
         $regionId = isset($_GET['region_id']) ? trim((string)$_GET['region_id']) : null;
         $status = isset($_GET['status']) ? trim((string)$_GET['status']) : null;
 
+        $authContext = $this->getAuthenticatedContext();
         $includeInactive = in_array($status, ['inactive', 'all'], true)
-            && Authorization::canAccessAllTenantBranches($userData->role);
+            && ($authContext['assignment']->scope_type ?? null) === 'tenant'
+            && $this->getRolePermissionService()->hasPermission($authContext['assignment'], 'branches.manage');
         $accessibleBranches = $includeInactive
             ? $this->userModel->getBranchesByTenant($userData->tenant_id, true)
             : $this->getAccessibleBranches();
@@ -96,8 +99,9 @@ class Branches extends Controller
     public function create()
     {
         $userData = $this->RouteProtecion();
-        if ($userData->role === 'fellowship_admin' || !Authorization::canAccessAllTenantBranches($userData->role)) {
-            ResponseHelper::error('Branch administrators cannot create additional branches. Only organization headquarters administrators may create branches.', 403);
+        $authContext = $this->getAuthenticatedContext();
+        if (($authContext['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Only an organization-wide role can create branches', 403);
         }
         $this->authorizeAction('branches.manage');
 
@@ -180,15 +184,12 @@ class Branches extends Controller
     public function show($id = null)
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('branches.view');
         if (!$id) {
             ResponseHelper::error('Branch ID is required', 400);
         }
 
-        $userId = $userData->user_id ?? $userData->id;
-        if (!$this->userModel->userCanAccessBranch($userId, $userData->tenant_id, $userData->role, $id)) {
-            ResponseHelper::error('Branch not found or access denied', 404);
-        }
-        $branch = $this->userModel->getBranchById($id, $userData->tenant_id);
+        $branch = $this->requireBranchAccess((string) $id);
         if (!$branch) {
             ResponseHelper::error('Branch not found or access denied', 404);
         }
@@ -206,10 +207,11 @@ class Branches extends Controller
         if (!$existing) {
             ResponseHelper::error('Branch not found or access denied', 404);
         }
-        $userId = $userData->user_id ?? $userData->id;
+        $authContext = $this->getAuthenticatedContext();
         $hasBranchAccess = ($existing->status ?? 'active') === 'inactive'
-            ? Authorization::canAccessAllTenantBranches($userData->role)
-            : $this->userModel->userCanAccessBranch($userId, $userData->tenant_id, $userData->role, $id);
+            ? (($authContext['assignment']->scope_type ?? null) === 'tenant'
+                && $this->getRolePermissionService()->hasPermission($authContext['assignment'], 'branches.manage'))
+            : $this->getRolePermissionService()->canAccessBranch($authContext['assignment'], (string) $id);
         if (!$hasBranchAccess) {
             ResponseHelper::error('Branch not found or access denied', 403);
         }
@@ -273,8 +275,9 @@ class Branches extends Controller
         if (!$id) {
             ResponseHelper::error('Branch ID is required', 400);
         }
-        if (!Authorization::canAccessAllTenantBranches($userData->role)) {
-            ResponseHelper::error('Only organization headquarters administrators can deactivate or archive branches.', 403);
+        $authContext = $this->getAuthenticatedContext();
+        if (($authContext['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Only an organization-wide role can deactivate or archive branches.', 403);
         }
         if (!$this->userModel->getBranchById($id, $userData->tenant_id, true)) {
             ResponseHelper::error('Branch not found or access denied', 404);
@@ -292,9 +295,8 @@ class Branches extends Controller
         if (!$id) {
             ResponseHelper::error('Branch ID is required', 400);
         }
-        if (!$this->userModel->userCanAccessBranch($userData->user_id ?? $userData->id, $userData->tenant_id, $userData->role, $id)) {
-            ResponseHelper::error('Branch not found or access denied', 404);
-        }
+        $this->authorizeAction('branches.view');
+        $this->requireBranchAccess((string) $id);
         $users = $this->userModel->getUsersByBranch($id, $userData->tenant_id);
         ResponseHelper::success('Branch users retrieved successfully', $users);
     }
@@ -355,9 +357,8 @@ class Branches extends Controller
         if (!$id) {
             ResponseHelper::error('Branch ID is required', 400);
         }
-        if (!$this->userModel->userCanAccessBranch($userData->user_id ?? $userData->id, $userData->tenant_id, $userData->role, $id)) {
-            ResponseHelper::error('Branch not found or access denied', 404);
-        }
+        $this->authorizeAction('branches.view');
+        $this->requireBranchAccess((string) $id);
         ResponseHelper::success('Branch members retrieved successfully', $this->userModel->getMembersByBranch($id, $userData->tenant_id));
     }
 
@@ -457,6 +458,7 @@ class Branches extends Controller
     public function directory()
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('branches.view');
         $accessibleBranches = $this->getAccessibleBranches();
         $branchIds = array_map(function ($b) {
             return is_object($b) ? $b->branch_id : $b["branch_id"];
@@ -499,6 +501,7 @@ class Branches extends Controller
             if (!$this->userModel->getBranchById($bId, $userData->tenant_id, true)) {
                 ResponseHelper::error("Branch '{$bId}' does not belong to this organization", 400);
             }
+            $this->requireBranchAccess((string) $bId);
         }
 
         if (!$this->userModel->assignCoordinatorBranches($targetUserId, $userData->tenant_id, $branchIds)) {
@@ -533,6 +536,10 @@ class Branches extends Controller
     public function inviteAdmin($id = null)
     {
         $userData = $this->RouteProtecion();
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->role_key ?? null) !== 'super_admin') {
+            ResponseHelper::error("Only this church's Super Admin can invite branch administrators", 403);
+        }
         $this->requireActiveSubscription();
         $this->authorizeAction("branches.invite_admin");
         $data = $this->getData();
@@ -547,10 +554,7 @@ class Branches extends Controller
             ResponseHelper::error("Branch not found or access denied", 404);
         }
 
-        $userId = $userData->user_id ?? $userData->id;
-        if (!$this->userModel->userCanAccessBranch($userId, $userData->tenant_id, $userData->role, $branchId)) {
-            ResponseHelper::error("Access denied to this branch", 403);
-        }
+        $this->requireBranchAccess((string) $branchId);
 
         $email = Authorization::normalizeEmail($data["email"] ?? "");
         if ($email === "" || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
@@ -635,6 +639,7 @@ class Branches extends Controller
                 ResponseHelper::error("Branch '{$bId}' does not belong to this organization", 400);
                 return;
             }
+            $this->requireBranchAccess((string) $bId);
         }
 
         // If user already exists in this tenant, promote and assign branches

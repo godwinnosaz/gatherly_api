@@ -15,6 +15,10 @@ $productionEnvironment = [
     'DB_USER' => 'REPLACE_WITH_CPANEL_DATABASE_USER',
     'DB_PASS' => 'REPLACE_WITH_STRONG_DATABASE_PASSWORD',
     'JWT_SECRET' => 'REPLACE_WITH_UNIQUE_RANDOM_SECRET_AT_LEAST_64_CHARACTERS',
+
+    // One-time Platform Owner setup: SHA-256 hash only (never the raw setup key).
+    'PLATFORM_OWNER_SETUP_KEY_SHA256' => 'REPLACE_WITH_64_CHARACTER_SHA256_HASH',
+
     'SUBSCRIPTION_TRIAL_DAYS' => '30',
     'ANNUAL_DISCOUNT_PERCENT' => '12',
     'BACHS_ENV' => 'production',

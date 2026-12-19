@@ -14,6 +14,7 @@ class Members extends Controller
     public function index()
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('members.view');
         $page = isset($_GET['page']) ? max(1, (int)$_GET['page']) : null;
         $limit = isset($_GET['limit']) ? min(250, max(1, (int)$_GET['limit'])) : null;
         $search = isset($_GET['search']) ? trim((string)$_GET['search']) : null;
@@ -229,6 +230,7 @@ class Members extends Controller
     public function show($id = null)
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('members.view');
         if (!$id) ResponseHelper::error('Member ID required', 400);
 
         $this->requireMemberBranchAccess($id, $userData);
@@ -254,8 +256,10 @@ class Members extends Controller
                 : (is_array($branch) ? ($branch['branch_id'] ?? null) : null);
         }
 
+        $context = $this->getAuthenticatedContext();
+        $isTenantWide = ($context['assignment']->scope_type ?? null) === 'tenant';
         $accessibleBranchIds = [];
-        if (!Authorization::canAccessAllTenantBranches($userData->role)) {
+        if (!$isTenantWide) {
             foreach ($this->getAccessibleBranches() as $branch) {
                 $accessibleBranchIds[] = is_object($branch)
                     ? ($branch->branch_id ?? $branch->id ?? null)
@@ -264,8 +268,13 @@ class Members extends Controller
         }
 
         $selectedBranchId = $selectedBranch ? (string) ($selectedBranch->branch_id ?? '') : null;
-        if (($selectedBranchId !== null && !in_array($selectedBranchId, array_map('strval', $memberBranchIds), true))
-            || !Authorization::canAccessMemberBranches($userData->role, $accessibleBranchIds, $memberBranchIds)) {
+        $memberBranchIds = array_map('strval', array_filter($memberBranchIds));
+        $accessibleBranchIds = array_map('strval', array_filter($accessibleBranchIds));
+        $selectedBranchDenied = $selectedBranchId !== null
+            && !in_array($selectedBranchId, $memberBranchIds, true);
+        $scopeDenied = !$isTenantWide
+            && !array_intersect($accessibleBranchIds, $memberBranchIds);
+        if ($selectedBranchDenied || $scopeDenied) {
             ResponseHelper::error('Member not found or access denied', 404);
         }
     }
@@ -669,6 +678,11 @@ class Members extends Controller
     public function departments()
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('departments.view');
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Department listings require an organization-wide role assignment', 403);
+        }
         $departments = $this->userModel->getDepartmentsByTenant($userData->tenant_id);
         ResponseHelper::success('Departments retrieved', $departments);
     }
@@ -680,7 +694,11 @@ class Members extends Controller
     {
         $userData = $this->RouteProtecion();
         $this->requireActiveSubscription();
-        $this->authorizeAction('members.create');
+        $this->authorizeAction('departments.manage');
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Department management requires an organization-wide role assignment', 403);
+        }
         $data = $this->getData();
         
         if (empty($data['name'])) ResponseHelper::error('Department name required', 400);
@@ -703,7 +721,11 @@ class Members extends Controller
     {
         $userData = $this->RouteProtecion();
         $this->requireActiveSubscription();
-        $this->authorizeAction('members.delete');
+        $this->authorizeAction('departments.manage');
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Department management requires an organization-wide role assignment', 403);
+        }
         if (!$id) ResponseHelper::error('Department ID required', 400);
 
         if ($this->userModel->removeDepartment($id, $userData->tenant_id)) {

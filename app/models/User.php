@@ -111,8 +111,12 @@ class User
             if ($this->db->execute()) {
                 $userId = $this->tableHasColumn('users', 'user_id') ? $userPublicId : $this->db->lastInsertId();
                 
-                // 3. Create user_role record for the new user
+                // 3. Preserve the legacy role row and provision the authoritative tenant RBAC assignment.
                 if ($this->saveUserRole($tenantId, $userId, $data['role'])) {
+                    require_once APPROOT . '/services/RolePermissionService.php';
+                    $roleService = new RolePermissionService($this->db);
+                    $roleService->ensureSuperAdminAssignment((string) $tenantId, (string) $userId);
+
                     if (!$this->createDefaultFinanceCategories($tenantId)) {
                         error_log('Default finance category seeding failed for tenant_id: ' . $tenantId);
                     }
@@ -166,9 +170,20 @@ class User
             $this->db->bindStrict(':contact_email', trim((string)($data['contact_email'] ?? $adminEmail)));
             $this->db->executeStrict();
 
-            $this->db->queryStrict("INSERT INTO invitations (user_id, tenant_id, email, role, token, status, expires_at, created_at, updated_at) VALUES (NULL, :tenant_id, :email, 'fellowship_admin', :token, 'pending', :expires_at, NOW(), NOW())");
+            require_once APPROOT . '/services/RolePermissionService.php';
+            $roleService = new RolePermissionService($this->db);
+            $roleService->ensureTenantRoleTemplates((string) $tenantPublicId);
+            $this->db->query("SELECT role_id FROM tenant_roles WHERE tenant_id = :tenant_id AND role_key = 'super_admin' AND is_active = 1 LIMIT 1");
+            $this->db->bind(':tenant_id', $tenantPublicId);
+            $superAdminRole = $this->db->single();
+            if (!$superAdminRole) {
+                throw new RuntimeException('Unable to provision the church Super Admin role');
+            }
+
+            $this->db->queryStrict("INSERT INTO invitations (user_id, tenant_id, email, role, role_id, scope_type, scope_id, token, status, expires_at, created_at, updated_at) VALUES (NULL, :tenant_id, :email, 'super_admin', :role_id, 'tenant', '', :token, 'pending', :expires_at, NOW(), NOW())");
             $this->db->bindStrict(':tenant_id', $tenantPublicId);
             $this->db->bindStrict(':email', $adminEmail);
+            $this->db->bindStrict(':role_id', (int) $superAdminRole->role_id);
             $this->db->bindStrict(':token', $inviteToken);
             $this->db->bindStrict(':expires_at', $expiresAt);
             $this->db->executeStrict();
@@ -243,14 +258,25 @@ class User
         return bin2hex(random_bytes(max(16, (int)$bytes)));
     }
 
-    public function createInvitation($tenantId, $email, $role, $token, $branchId = null)
-    {
+    public function createInvitation(
+        $tenantId,
+        $email,
+        $role,
+        $token,
+        $branchId = null,
+        $roleId = null,
+        $scopeType = null,
+        $scopeId = null
+    ) {
         $expiryDays = getenv('INVITE_EXPIRY_DAYS') ?: (defined('INVITE_EXPIRY_DAYS') ? INVITE_EXPIRY_DAYS : 14);
         $expiryDays = max(1, (int) $expiryDays);
         $expiresAt = date('Y-m-d H:i:s', strtotime("+{$expiryDays} days"));
 
         $hasUserId = $this->tableHasColumn('invitations', 'user_id');
         $hasBranchId = $this->tableHasColumn('invitations', 'branch_id');
+        $hasRoleId = $this->tableHasColumn('invitations', 'role_id');
+        $hasScopeType = $this->tableHasColumn('invitations', 'scope_type');
+        $hasScopeId = $this->tableHasColumn('invitations', 'scope_id');
 
         try {
             $this->db->query("UPDATE invitations SET status = 'expired' WHERE tenant_id = :tenant_id AND email = :email AND status = 'pending'");
@@ -279,6 +305,18 @@ class User
             $cols[] = 'branch_id';
             $params[':branch_id'] = $branchId;
         }
+        if ($hasRoleId && $roleId !== null) {
+            $cols[] = 'role_id';
+            $params[':role_id'] = (int) $roleId;
+        }
+        if ($hasScopeType) {
+            $cols[] = 'scope_type';
+            $params[':scope_type'] = $scopeType ?: (!empty($branchId) ? 'branch' : 'tenant');
+        }
+        if ($hasScopeId) {
+            $cols[] = 'scope_id';
+            $params[':scope_id'] = $scopeId ?? ($branchId ?? '');
+        }
 
         $colList = implode(', ', $cols);
         $valList = implode(', ', array_keys($params));
@@ -293,106 +331,233 @@ class User
     public function processInvite($token, $passwordHash)
     {
         $invite = $this->getInviteByToken($token);
-        if (!$invite) {
+        if (!$invite || $invite->status !== 'pending' || strtotime($invite->expires_at) < time()) {
             return false;
         }
 
-        if ($invite->status !== 'pending' || strtotime($invite->expires_at) < time()) {
-            return false;
-        }
-
-        $this->db->query("UPDATE invitations SET status = 'accepted' WHERE id = :id");
-        $this->db->bind(':id', $invite->id);
-        if (!$this->db->execute()) {
-            return false;
-        }
-
-        $username = explode('@', $invite->email)[0];
-        $existingUsers = $this->getUsersByEmail($invite->email, $invite->tenant_id);
-        $userSaved = false;
-        $userId = null;
-
-        if (!empty($existingUsers)) {
-            $existingUser = $existingUsers[0];
-            $userId = $existingUser->user_id ?? $existingUser->id;
-            $this->db->query("UPDATE users SET password = :pass, role = :role, status = 'active' WHERE id = :id");
-            $this->db->bind(':pass', $passwordHash);
-            $this->db->bind(':role', $invite->role);
-            $this->db->bind(':id', $existingUser->id);
-            $userSaved = $this->db->execute();
-        } else {
-            $userPublicId = $this->publicId();
-            if ($this->tableHasColumn('users', 'user_id')) {
-                $this->db->query("INSERT INTO users (user_id, tenant_id, email, password, role, name, status, created_at) VALUES (:uid, :tid, :email, :pass, :role, :name, 'active', NOW())");
-                $this->db->bind(':uid', $userPublicId);
-            } else {
-                $this->db->query("INSERT INTO users (tenant_id, email, password, role, name, status, created_at) VALUES (:tid, :email, :pass, :role, :name, 'active', NOW())");
+        $this->db->beginTransaction();
+        try {
+            // Lock and revalidate the invitation. Acceptance is committed only after
+            // the user, scoped role assignment and member record all succeed.
+            $this->db->query("
+                SELECT * FROM invitations
+                WHERE id = :id AND status = 'pending' AND expires_at > NOW()
+                LIMIT 1 FOR UPDATE
+            ");
+            $this->db->bind(':id', $invite->id);
+            $lockedInvite = $this->db->single();
+            if (!$lockedInvite) {
+                throw new RuntimeException('Invitation is no longer available');
             }
-            $this->db->bind(':tid', $invite->tenant_id);
-            $this->db->bind(':email', $invite->email);
-            $this->db->bind(':pass', $passwordHash);
-            $this->db->bind(':role', $invite->role);
-            $this->db->bind(':name', $username);
-            
-            $userSaved = $this->db->execute();
-            $userId = $this->tableHasColumn('users', 'user_id') ? $userPublicId : $this->db->lastInsertId();
-        }
+            $invite = $lockedInvite;
 
-        if ($userSaved && $userId) {
-            $userId = $this->tableHasColumn('users', 'user_id') ? $userPublicId : $this->db->lastInsertId();
-            
-            // Insert user_role mapping for consistency
+            $username = explode('@', $invite->email)[0];
+            $existingUsers = $this->getUsersByEmail($invite->email, $invite->tenant_id);
+            if (!empty($existingUsers)) {
+                $existingUser = $existingUsers[0];
+                $userId = $this->getPublicUserId($existingUser->user_id ?? $existingUser->id);
+                $this->db->query("
+                    UPDATE users
+                    SET password = :pass, role = :role, status = 'active', updated_at = NOW()
+                    WHERE id = :id AND tenant_id = :tenant_id
+                ");
+                $this->db->bind(':pass', $passwordHash);
+                $this->db->bind(':role', $invite->role);
+                $this->db->bind(':id', $existingUser->id);
+                $this->db->bind(':tenant_id', $invite->tenant_id);
+                if (!$this->db->execute()) {
+                    throw new RuntimeException('Unable to activate invited user');
+                }
+            } else {
+                $userPublicId = $this->publicId();
+                if ($this->tableHasColumn('users', 'user_id')) {
+                    $this->db->query("
+                        INSERT INTO users
+                            (user_id, tenant_id, email, password, role, name, status, created_at)
+                        VALUES (:uid, :tid, :email, :pass, :role, :name, 'active', NOW())
+                    ");
+                    $this->db->bind(':uid', $userPublicId);
+                } else {
+                    $this->db->query("
+                        INSERT INTO users
+                            (tenant_id, email, password, role, name, status, created_at)
+                        VALUES (:tid, :email, :pass, :role, :name, 'active', NOW())
+                    ");
+                }
+                $this->db->bind(':tid', $invite->tenant_id);
+                $this->db->bind(':email', $invite->email);
+                $this->db->bind(':pass', $passwordHash);
+                $this->db->bind(':role', $invite->role);
+                $this->db->bind(':name', $username);
+                if (!$this->db->execute()) {
+                    throw new RuntimeException('Unable to create invited user');
+                }
+                $userId = $this->tableHasColumn('users', 'user_id')
+                    ? $userPublicId
+                    : $this->db->lastInsertId();
+                $userId = $this->getPublicUserId($userId);
+            }
+
             $this->saveUserRole($invite->tenant_id, $userId, $invite->role);
+            require_once APPROOT . '/services/RolePermissionService.php';
+            $roleService = new RolePermissionService($this->db);
+            $roleService->ensureTenantRoleTemplates((string) $invite->tenant_id);
+
+            $this->db->query("
+                SELECT role_id FROM tenant_roles
+                WHERE tenant_id = :tenant_id AND role_key = :role_key AND is_active = 1
+                LIMIT 1
+            ");
+            $this->db->bind(':tenant_id', $invite->tenant_id);
+            $this->db->bind(':role_key', $invite->role);
+            $tenantRole = $this->db->single();
+            if (!$tenantRole) {
+                throw new RuntimeException('The invited role is no longer available in this organization');
+            }
+
+            $assignmentScopeType = $invite->scope_type ?? (!empty($invite->branch_id) ? 'branch' : 'tenant');
+            $assignmentScopeId = $invite->scope_id ?? ($invite->branch_id ?? '');
+            if (!in_array($assignmentScopeType, ['tenant', 'branch', 'region'], true)) {
+                throw new RuntimeException('Invitation contains an unsupported role scope');
+            }
+            if ($assignmentScopeType === 'branch') {
+                $this->db->query("
+                    SELECT branch_id FROM branches
+                    WHERE tenant_id = :tenant_id AND branch_id = :scope_id AND status = 'active'
+                    LIMIT 1
+                ");
+                $this->db->bind(':tenant_id', $invite->tenant_id);
+                $this->db->bind(':scope_id', $assignmentScopeId);
+                if (!$this->db->single()) {
+                    throw new RuntimeException('Invitation branch scope is not part of this organization');
+                }
+            } elseif ($assignmentScopeType === 'region') {
+                $this->db->query("
+                    SELECT region_id FROM regions
+                    WHERE tenant_id = :tenant_id AND region_id = :scope_id AND status = 'active'
+                    LIMIT 1
+                ");
+                $this->db->bind(':tenant_id', $invite->tenant_id);
+                $this->db->bind(':scope_id', $assignmentScopeId);
+                if (!$this->db->single()) {
+                    throw new RuntimeException('Invitation region scope is not part of this organization');
+                }
+            } else {
+                $assignmentScopeId = '';
+            }
+            if ($invite->role === 'super_admin' && $assignmentScopeType !== 'tenant') {
+                throw new RuntimeException('Super Admin invitations must be organization-wide');
+            }
+
+            $this->db->query("
+                INSERT INTO user_role_assignments
+                    (tenant_id, user_id, role_id, scope_type, scope_id, status, assigned_by, assigned_at)
+                VALUES (:tenant_id, :user_id, :role_id, :scope_type, :scope_id, 'active', :assigned_by, NOW())
+                ON DUPLICATE KEY UPDATE status = 'active', revoked_at = NULL, assigned_at = NOW()
+            ");
+            $this->db->bind(':tenant_id', $invite->tenant_id);
+            $this->db->bind(':user_id', $userId);
+            $this->db->bind(':role_id', (int) $tenantRole->role_id);
+            $this->db->bind(':scope_type', $assignmentScopeType);
+            $this->db->bind(':scope_id', $assignmentScopeId);
+            $this->db->bind(':assigned_by', $invite->user_id ?? null);
+            if (!$this->db->execute()) {
+                throw new RuntimeException('Unable to activate invited role assignment');
+            }
 
             if ($invite->role === 'fellowship_admin' && $this->tableHasColumn('tenants', 'user_id')) {
-                $this->db->query("UPDATE tenants SET user_id = :uid WHERE tenant_id = :tid AND (user_id IS NULL OR user_id = '')");
-                $this->db->bind(':uid', $this->getPublicUserId($userId));
+                $this->db->query("
+                    UPDATE tenants SET user_id = :uid
+                    WHERE tenant_id = :tid AND (user_id IS NULL OR user_id = '')
+                ");
+                $this->db->bind(':uid', $userId);
                 $this->db->bind(':tid', $invite->tenant_id);
                 if (!$this->db->execute()) {
-                    return false;
+                    throw new RuntimeException('Unable to link organization administrator');
                 }
             }
-            
+
             $createdMemberId = null;
             $existingMember = $this->getMemberByEmail($invite->email, $invite->tenant_id);
             if ($existingMember) {
                 $createdMemberId = $existingMember->member_id ?? $existingMember->id;
                 if ($this->tableHasColumn('members', 'member_id')) {
-                    $this->db->query("UPDATE members SET user_id = :uid, status = 'active' WHERE member_id = :mid");
+                    $this->db->query("
+                        UPDATE members SET user_id = :uid, status = 'active'
+                        WHERE member_id = :mid AND tenant_id = :tenant_id
+                    ");
                     $this->db->bind(':mid', $existingMember->member_id);
                 } else {
-                    $this->db->query("UPDATE members SET user_id = :uid, status = 'active' WHERE id = :id");
+                    $this->db->query("
+                        UPDATE members SET user_id = :uid, status = 'active'
+                        WHERE id = :id AND tenant_id = :tenant_id
+                    ");
                     $this->db->bind(':id', $existingMember->id);
                 }
                 $this->db->bind(':uid', $userId);
-                $memberSaved = $this->db->execute();
+                $this->db->bind(':tenant_id', $invite->tenant_id);
+                if (!$this->db->execute()) {
+                    throw new RuntimeException('Unable to link the invited member profile');
+                }
             } else {
                 $createdMemberId = $this->publicId();
                 if ($this->tableHasColumn('members', 'member_id')) {
-                    $this->db->query("INSERT INTO members (member_id, tenant_id, user_id, first_name, last_name, email, status, created_at) VALUES (:mid, :tid, :uid, :fname, :lname, :email, 'active', NOW())");
+                    $this->db->query("
+                        INSERT INTO members
+                            (member_id, tenant_id, user_id, first_name, last_name, email, status, created_at)
+                        VALUES (:mid, :tid, :uid, :fname, :lname, :email, 'active', NOW())
+                    ");
                     $this->db->bind(':mid', $createdMemberId);
                 } else {
-                    $this->db->query("INSERT INTO members (tenant_id, user_id, first_name, last_name, email, status, created_at) VALUES (:tid, :uid, :fname, :lname, :email, 'active', NOW())");
+                    $this->db->query("
+                        INSERT INTO members
+                            (tenant_id, user_id, first_name, last_name, email, status, created_at)
+                        VALUES (:tid, :uid, :fname, :lname, :email, 'active', NOW())
+                    ");
                 }
                 $this->db->bind(':tid', $invite->tenant_id);
                 $this->db->bind(':uid', $userId);
                 $this->db->bind(':fname', $username);
                 $this->db->bind(':lname', '');
                 $this->db->bind(':email', $invite->email);
-                $memberSaved = $this->db->execute();
+                if (!$this->db->execute()) {
+                    throw new RuntimeException('Unable to create the invited member profile');
+                }
+                if (!$this->tableHasColumn('members', 'member_id')) {
+                    $createdMemberId = $this->db->lastInsertId();
+                }
             }
 
             if (!empty($invite->branch_id)) {
-                $publicUid = $this->getPublicUserId($userId);
-                $this->assignUserToBranch($publicUid, $invite->tenant_id, $invite->branch_id, 'manager');
+                $this->assignUserToBranch($userId, $invite->tenant_id, $invite->branch_id, 'manager');
                 if ($createdMemberId) {
                     $this->assignMemberToBranch($createdMemberId, $invite->tenant_id, $invite->branch_id, true);
                 }
             }
 
-            return $memberSaved;
+            $this->db->query("
+                UPDATE invitations
+                SET status = 'accepted', updated_at = NOW()
+                WHERE id = :id AND status = 'pending'
+            ");
+            $this->db->bind(':id', $invite->id);
+            if (!$this->db->execute()) {
+                throw new RuntimeException('Unable to mark invitation as accepted');
+            }
+
+            if (!$this->db->commit()) {
+                throw new RuntimeException('Unable to commit invitation acceptance');
+            }
+            return true;
+        } catch (Throwable $e) {
+            try {
+                $this->db->rollBack();
+            } catch (Throwable $rollbackError) {
+                error_log('Invitation acceptance rollback failed: ' . $rollbackError->getMessage());
+            }
+            error_log('Invitation acceptance failed: ' . $e->getMessage());
+            return false;
         }
-        return false;
     }
 
     /**

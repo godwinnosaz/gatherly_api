@@ -86,7 +86,10 @@ class AuthSessionTestDatabase
             return false;
         }
 
-        return (object) ['session_id' => $this->bindings[':session_id']];
+        return (object) [
+            'session_id' => $this->bindings[':session_id'],
+            'active_role_assignment_id' => $this->sessionRecord[':active_role_assignment_id'] ?? 101
+        ];
     }
 
     public function execute()
@@ -155,6 +158,24 @@ class AuthSessionTestUserModel
     }
 }
 
+class AuthSessionTestRolePermissionService
+{
+    public function getAssignment($tenantId, $userId, $assignmentId)
+    {
+        if ($tenantId !== 'tenant-1' || $userId !== 'tenant-user-1' || (int) $assignmentId !== 101) {
+            return null;
+        }
+        return (object) [
+            'assignment_id' => 101,
+            'role_key' => 'super_admin',
+            'scope_type' => 'tenant',
+            'scope_id' => '',
+            'status' => 'active',
+            'permissions' => ['members.create', 'events.create']
+        ];
+    }
+}
+
 class AuthSessionTestPlatformUserModel
 {
     public $status = 'active';
@@ -191,6 +212,11 @@ class AuthSessionTestController extends Controller
         $this->platformUserModel = new AuthSessionTestPlatformUserModel();
     }
 
+    protected function getRolePermissionService()
+    {
+        return new AuthSessionTestRolePermissionService();
+    }
+
     public function issueTenantToken($overrides = [])
     {
         return $this->createSessionToken('tenant', array_merge([
@@ -198,7 +224,7 @@ class AuthSessionTestController extends Controller
             'tenant_id' => 'tenant-1',
             'email' => 'test@example.invalid',
             'role' => 'super_admin',
-        ], $overrides), 3600);
+        ], $overrides), 3600, 101);
     }
 
     public function issuePlatformToken($overrides = [])
@@ -207,7 +233,7 @@ class AuthSessionTestController extends Controller
             'platform_user_id' => 'platform-user-1',
             'email' => 'platform@example.invalid',
             'role' => 'platform_admin',
-        ], $overrides), 3600);
+        ], $overrides), 3600, 101);
     }
 
     public function verifyTenantToken()

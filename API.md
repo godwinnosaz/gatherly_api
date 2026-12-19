@@ -154,7 +154,7 @@ and response fields are action-specific.
 | GET | `/api/branches/coordinators` | Tenant token | List coordinators. |
 | POST | `/api/branches/assignCoordinator` | Tenant token / role checked | Assign coordinator access. |
 | POST | `/api/branches/revokeCoordinator` | Tenant token / role checked | Revoke coordinator access. |
-| POST | `/api/branches/inviteAdmin/{id}` | Tenant token / role checked | Invite a branch administrator. |
+| POST | `/api/branches/inviteAdmin/{id}` | Tenant token + church Super Admin | Invite a branch administrator; this legacy route cannot delegate role appointments. |
 | POST | `/api/branches/inviteCoordinator` | Tenant token / role checked | Invite a coordinator. |
 | GET | `/api/branches/entitlements` | Tenant token | Retrieve branch entitlements. |
 | GET | `/api/regions` | Tenant token | List regions. |
@@ -327,3 +327,42 @@ Member email and phone uniqueness is scoped to the owning tenant. The same conta
 When a new member's email or phone matches a member in another tenant, `POST /members` still proceeds. Its response data includes `member` and boolean `cross_tenant_contact_match`. The API does not disclose the other tenant's name or ID, the matched member, or any history. The frontend may display only a neutral matching-contact notice. This is a membership-record match, not a shared authentication account.
 
 Migration `022_tenant_scoped_member_contact_uniqueness.sql` adds unique indexes on `members(tenant_id, email)` and `members(tenant_id, phone)`. Before applying it to a populated database, resolve duplicate contact values within each tenant. The migration runner performs this preflight before writing the migration's dirty-run marker. Cross-tenant duplicates are allowed.
+
+
+## First Platform Owner initialization (one-time)
+
+| Method | Route | Access | Purpose |
+|---|---|---|---|
+| POST | `/api/platform/initialSetup` | Public route + one-time setup key; HTTPS and approved Origin required | Creates the first `platform_owner` account for the configured initial owner. Requires `setup_key`, `password`, and `password_confirm`. Password must be at least 14 characters with no spaces. |
+
+This route is deliberately separate from normal platform-admin provisioning. It is enabled only when `APP_ENV=production`, `DB_NAME` matches the approved production database, and the server config supplies `PLATFORM_OWNER_SETUP_KEY_SHA256` (the 64-character SHA-256 hash of the one-time key). For the cPanel deployment, add this hash to the `$productionEnvironment` array in the host-only `app/config/local.php`; that file exports entries to PHP's environment before `config.php` reads them. Do not add a second `define()` for this constant. The API takes a database advisory lock, verifies the platform identity schema, confirms that no Platform Owner or prior bootstrap audit record exists, and creates the account and audit record in one transaction. After success, further bootstrap attempts are rejected because the owner/audit record already exists. Never commit the raw setup key or its verifier. Remove the temporary verifier from the host-only `local.php` after the first owner has successfully signed in.
+
+
+## Platform Owner Console — extended operations
+
+The dedicated platform token is required for all `/api/platform/*` endpoints below. Tenant tokens are rejected.
+
+| Method | Endpoint | Permission | Purpose |
+|---|---|---|---|
+| POST | `/api/platform/suspend-organization/{tenantId}` | `platform.organizations.suspend` | Suspend an organisation after explicit confirmation and a reason (10+ characters). |
+| POST | `/api/platform/reactivate-organization/{tenantId}` | `platform.organizations.reactivate` | Restore the organisation's previous active/trial state after confirmation and a reason. |
+| GET | `/api/platform/billing-analytics` | `platform.billing.read` | Payment transaction totals, trailing 12-month revenue, monthly collected revenue and plan breakdown. |
+| GET | `/api/platform/diagnostics` | `platform.diagnostics.read` | Safe API, database, schema and runtime health checks; does not return credentials or infrastructure paths. |
+| GET | `/api/platform/support-tickets` | `platform.support.read` | Filterable support queue. |
+| GET | `/api/platform/support-ticket/{ticketId}` | `platform.support.read` | Ticket and conversation including internal notes. |
+| POST | `/api/platform/update-support-ticket/{ticketId}` | `platform.support.manage` | Update status, priority, assignment, and add a public reply or private note. |
+
+Suspension changes the tenant status to `suspended`; the existing tenant authentication guard denies sign-in and authenticated tenant API access. Suspension does not delete tenant data. The prior status is captured in the platform audit record and restored on reactivation.
+
+### Tenant support endpoints
+
+Authenticated tenant users can submit and follow support requests:
+
+- `POST /api/support/create` — create a ticket with subject, category and message.
+- `GET /api/support/my-tickets` — list tickets belonging to the authenticated tenant.
+- `GET /api/support/ticket/{ticketId}` — view the ticket's public conversation (private platform notes are excluded).
+- `POST /api/support/reply/{ticketId}` — add a public reply to an open ticket.
+
+Support ticket schema is introduced by migration `033_platform_support_tickets.sql`. Platform replies marked internal are never returned by tenant support endpoints.
+
+Revenue analytics are based on recorded successful payment transactions. Estimated monthly recurring revenue uses active monthly plan price or one-twelfth of the active annual plan price; reconcile against payment provider settlements and accounting records before using as official finance figures.

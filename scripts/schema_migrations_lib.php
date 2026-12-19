@@ -490,13 +490,21 @@ final class SchemaMigrationTools
     private static function addClauseExpectation(array &$table, string $clause): void
     {
         $clause = trim($clause);
-        if (preg_match('/^`([^`]+)`\s+([\s\S]+)$/', $clause, $matches)) {
-            $table['columns'][strtolower($matches[1])] = self::parseColumnDefinition($matches[2]);
+        if (
+            !preg_match('/^(?:ADD|MODIFY|PRIMARY|UNIQUE|KEY|INDEX|CONSTRAINT|FOREIGN|CHECK)\b/i', $clause)
+            && preg_match('/^(?:`([^`]+)`|([a-z0-9_]+))\s+([\s\S]+)$/i', $clause, $matches)
+        ) {
+            $columnName = $matches[1] !== '' ? $matches[1] : $matches[2];
+            $table['columns'][strtolower($columnName)] = self::parseColumnDefinition($matches[3]);
             return;
         }
 
-        if (preg_match('/^(?:ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?|MODIFY(?:\s+COLUMN)?\s+)`([^`]+)`\s+([\s\S]+)$/i', $clause, $matches)) {
-            $table['columns'][strtolower($matches[1])] = self::parseColumnDefinition($matches[2]);
+        if (
+            !preg_match('/^(?:ADD\s+)?(?:PRIMARY|UNIQUE|KEY|INDEX|CONSTRAINT|FOREIGN|CHECK)\b/i', $clause)
+            && preg_match('/^(?:ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?|MODIFY(?:\s+COLUMN)?\s+)(?:`([^`]+)`|([a-z0-9_]+))\s+([\s\S]+)$/i', $clause, $matches)
+        ) {
+            $columnName = $matches[1] !== '' ? $matches[1] : $matches[2];
+            $table['columns'][strtolower($columnName)] = self::parseColumnDefinition($matches[3]);
             return;
         }
 

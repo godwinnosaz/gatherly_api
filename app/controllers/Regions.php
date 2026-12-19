@@ -7,6 +7,27 @@ class Regions extends Controller
         parent::__construct();
     }
 
+    private function requireTenantRegionManager(): array
+    {
+        $context = $this->getAuthenticatedContext();
+        if (
+            ($context['assignment']->scope_type ?? null) !== 'tenant'
+            || !$this->getRolePermissionService()->hasPermission($context['assignment'], 'regions.manage')
+        ) {
+            ResponseHelper::error('Organization-wide region management permission is required', 403);
+        }
+        return $context;
+    }
+
+    private function requireChurchSuperAdmin(): array
+    {
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->role_key ?? null) !== 'super_admin') {
+            ResponseHelper::error('Only this church\'s Super Admin can assign regional supervisor roles', 403);
+        }
+        return $context;
+    }
+
     /**
      * GET /api/regions/
      * List all regions authorized for the caller.
@@ -16,14 +37,11 @@ class Regions extends Controller
         $userData = $this->RouteProtecion();
         $this->authorizeAction('regions.view');
 
-        if (Authorization::canAccessAllTenantBranches($userData->role)) {
-            // Headquarters administrators see all active regions in tenant
-            $regions = $this->userModel->getRegionsByTenant($userData->tenant_id);
-        } else {
-            // Regional supervisors see only their assigned regions
-            $userId = $userData->user_id ?? $userData->id;
-            $regions = $this->userModel->getUserAssignedRegions($userId, $userData->tenant_id);
-        }
+        $context = $this->getAuthenticatedContext();
+        $regions = $this->getRolePermissionService()->getAccessibleRegionsForAssignment(
+            $context['assignment'],
+            $context['tenant_id']
+        );
 
         ResponseHelper::success('Regions retrieved successfully', $regions);
     }
@@ -39,8 +57,8 @@ class Regions extends Controller
             ResponseHelper::error('Region ID is required', 400);
         }
 
-        $userId = $userData->user_id ?? $userData->id;
-        if (!$this->userModel->userCanAccessRegion($userId, $userData->tenant_id, $userData->role, $id)) {
+        $context = $this->getAuthenticatedContext();
+        if (!$this->getRolePermissionService()->canAccessRegion($context['assignment'], (string) $id)) {
             ResponseHelper::error('Region not found or access denied', 404);
         }
 
@@ -66,6 +84,7 @@ class Regions extends Controller
     public function create()
     {
         $userData = $this->RouteProtecion();
+        $this->requireTenantRegionManager();
         $this->authorizeAction('regions.manage');
         $data = $this->getData();
 
@@ -113,6 +132,7 @@ class Regions extends Controller
         if (!$id) {
             ResponseHelper::error('Region ID is required', 400);
         }
+        $this->requireTenantRegionManager();
         $this->authorizeAction('regions.manage');
 
         $existing = $this->userModel->getRegionById($id, $userData->tenant_id, true);
@@ -162,6 +182,7 @@ class Regions extends Controller
         if (!$id) {
             ResponseHelper::error('Region ID is required', 400);
         }
+        $this->requireTenantRegionManager();
         $this->authorizeAction('regions.manage');
 
         $existing = $this->userModel->getRegionById($id, $userData->tenant_id, true);
@@ -186,6 +207,7 @@ class Regions extends Controller
         if (!$id) {
             ResponseHelper::error('Region ID is required', 400);
         }
+        $this->requireTenantRegionManager();
         $this->authorizeAction('regions.manage');
 
         $region = $this->userModel->getRegionById($id, $userData->tenant_id);
@@ -224,6 +246,7 @@ class Regions extends Controller
         if (!$id) {
             ResponseHelper::error('Region ID is required', 400);
         }
+        $this->requireTenantRegionManager();
         $this->authorizeAction('regions.manage');
 
         $region = $this->userModel->getRegionById($id, $userData->tenant_id);
@@ -260,12 +283,18 @@ class Regions extends Controller
         if (!$id) {
             ResponseHelper::error('Region ID is required', 400);
         }
-        $userId = $userData->user_id ?? $userData->id;
-        if (!$this->userModel->userCanAccessRegion($userId, $userData->tenant_id, $userData->role, $id)) {
+        $context = $this->getAuthenticatedContext();
+        if (!$this->getRolePermissionService()->canAccessRegion($context['assignment'], (string) $id)) {
             ResponseHelper::error('Region not found or access denied', 404);
         }
 
-        $supervisors = $this->userModel->getRegionalSupervisors($id, $userData->tenant_id);
+        $assignments = $this->getRolePermissionService()->listTenantAssignments((string) $userData->tenant_id);
+        $supervisors = array_values(array_filter(
+            $assignments,
+            static fn($assignment) => $assignment->role_key === 'regional_supervisor'
+                && $assignment->scope_type === 'region'
+                && (string) $assignment->scope_id === (string) $id
+        ));
         ResponseHelper::success('Regional supervisors retrieved successfully', $supervisors);
     }
 
@@ -278,6 +307,7 @@ class Regions extends Controller
         if (!$id) {
             ResponseHelper::error('Region ID is required', 400);
         }
+        $actorContext = $this->requireChurchSuperAdmin();
         $this->authorizeAction('regions.assign_supervisor');
 
         $region = $this->userModel->getRegionById($id, $userData->tenant_id);
@@ -300,11 +330,39 @@ class Regions extends Controller
         if ($role !== 'regional_supervisor') {
             ResponseHelper::error('Invalid regional supervisor role', 422);
         }
+        $roleService = $this->getRolePermissionService();
+        $roleService->ensureTenantRoleTemplates((string) $userData->tenant_id);
+        $regionalRole = $roleService->getTenantRoleByKey(
+            (string) $userData->tenant_id,
+            'regional_supervisor'
+        );
+        if (!$regionalRole) {
+            ResponseHelper::error('Regional Supervisor role template is unavailable', 500);
+        }
+        $assignmentId = $roleService->assignRole(
+            $actorContext['tenant_id'],
+            $actorContext['user_id'],
+            (int) $actorContext['assignment']->assignment_id,
+            (string) $targetUser->user_id,
+            (int) $regionalRole->role_id,
+            'region',
+            (string) $region->region_id
+        );
+        if (!$assignmentId) {
+            ResponseHelper::error('Failed to assign regional supervisor role', 500);
+        }
         if (!$this->userModel->assignUserToRegion($targetUser->user_id, $userData->tenant_id, $region->region_id, $role)) {
-            ResponseHelper::error('Failed to assign regional supervisor', 500);
+            $roleService->revokeRole(
+                $actorContext['tenant_id'],
+                $actorContext['user_id'],
+                (int) $actorContext['assignment']->assignment_id,
+                (string) $targetUser->user_id,
+                (int) $assignmentId
+            );
+            ResponseHelper::error('Failed to persist regional supervisor compatibility mapping', 500);
         }
 
-        ResponseHelper::success('Regional supervisor assigned successfully');
+        ResponseHelper::success('Regional supervisor assigned successfully', ['assignment_id' => $assignmentId]);
     }
 
     /**
@@ -316,6 +374,7 @@ class Regions extends Controller
         if (!$id) {
             ResponseHelper::error('Region ID is required', 400);
         }
+        $actorContext = $this->requireChurchSuperAdmin();
         $this->authorizeAction('regions.assign_supervisor');
 
         $data = $this->getData();
@@ -324,9 +383,34 @@ class Regions extends Controller
             ResponseHelper::error('User ID is required', 422);
         }
 
-        if (!$this->userModel->revokeUserFromRegion($targetUserId, $userData->tenant_id, $id)) {
-            ResponseHelper::error('Failed to revoke regional supervisor', 500);
+        $assignments = $this->getRolePermissionService()->getUserAssignments(
+            (string) $userData->tenant_id,
+            $targetUserId
+        );
+        $regionalAssignment = null;
+        foreach ($assignments as $assignment) {
+            if (
+                $assignment->role_key === 'regional_supervisor'
+                && $assignment->scope_type === 'region'
+                && (string) $assignment->scope_id === (string) $id
+            ) {
+                $regionalAssignment = $assignment;
+                break;
+            }
         }
+        if (!$regionalAssignment) {
+            ResponseHelper::error('Regional supervisor assignment not found', 404);
+        }
+        if (!$this->getRolePermissionService()->revokeRole(
+            $actorContext['tenant_id'],
+            $actorContext['user_id'],
+            (int) $actorContext['assignment']->assignment_id,
+            $targetUserId,
+            (int) $regionalAssignment->assignment_id
+        )) {
+            ResponseHelper::error('Failed to revoke regional supervisor role', 500);
+        }
+        $this->userModel->revokeUserFromRegion($targetUserId, $userData->tenant_id, $id);
 
         ResponseHelper::success('Regional supervisor revoked successfully');
     }
@@ -341,8 +425,8 @@ class Regions extends Controller
         if (!$id) {
             ResponseHelper::error('Region ID is required', 400);
         }
-        $userId = $userData->user_id ?? $userData->id;
-        if (!$this->userModel->userCanAccessRegion($userId, $userData->tenant_id, $userData->role, $id)) {
+        $context = $this->getAuthenticatedContext();
+        if (!$this->getRolePermissionService()->canAccessRegion($context['assignment'], (string) $id)) {
             ResponseHelper::error('Region not found or access denied', 404);
         }
 

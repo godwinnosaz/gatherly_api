@@ -7,6 +7,14 @@ class Departments extends Controller
         parent::__construct();
     }
 
+    private function requireTenantDepartmentManager(): void
+    {
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Department management requires an organization-wide role assignment', 403);
+        }
+    }
+
     /**
      * GET /departments
      * Returns all departments for the authenticated user’s organization.
@@ -14,6 +22,11 @@ class Departments extends Controller
     public function index()
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('departments.view');
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Department listings currently require an organization-wide role assignment', 403);
+        }
         $departments = $this->userModel->getDepartmentsByTenant($userData->tenant_id);
         ResponseHelper::success('Departments retrieved successfully', $departments);
     }
@@ -32,7 +45,8 @@ class Departments extends Controller
     {
         $userData = $this->RouteProtecion();
         $this->requireActiveSubscription();
-        $this->authorizeAction('members.create');
+        $this->authorizeAction('departments.manage');
+        $this->requireTenantDepartmentManager();
         $data = $this->getData();
 
         $data['name'] = trim((string)($data['name'] ?? ''));
@@ -67,6 +81,11 @@ class Departments extends Controller
     public function show($id = null)
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('departments.view');
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Department details currently require an organization-wide role assignment', 403);
+        }
         if (!$id) {
             ResponseHelper::error('Department ID is required', 400);
         }
@@ -93,7 +112,9 @@ class Departments extends Controller
     {
         $userData = $this->RouteProtecion();
         $this->requireActiveSubscription();
-        $this->authorizeAction('members.update');
+        $this->authorizeAction('departments.manage');
+        $this->requireTenantDepartmentManager();
+        $this->requireTenantDepartmentManager();
         if (!$id) {
             ResponseHelper::error('Department ID is required', 400);
         }
@@ -137,7 +158,8 @@ class Departments extends Controller
     {
         $userData = $this->RouteProtecion();
         $this->requireActiveSubscription();
-        $this->authorizeAction('members.delete');
+        $this->authorizeAction('departments.manage');
+        $this->requireTenantDepartmentManager();
         if (!$id) {
             ResponseHelper::error('Department ID is required', 400);
         }
@@ -162,6 +184,11 @@ class Departments extends Controller
     public function members($id = null)
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('departments.view');
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Department member listings currently require an organization-wide role assignment', 403);
+        }
         if (!$id) {
             ResponseHelper::error('Department ID is required', 400);
         }
@@ -193,7 +220,9 @@ class Departments extends Controller
         if (!$this->userModel->getMemberById($memberId, $userData->tenant_id)) {
             ResponseHelper::error('Member not found or access denied', 404);
         }
-        $this->authorizeAction('members.update');
+        $this->authorizeAction('departments.manage');
+        $this->requireTenantDepartmentManager();
+        $this->requireTenantDepartmentManager();
         $role = trim((string)($data['role'] ?? 'member')) ?: 'member';
         if (!$this->userModel->assignMemberToDepartment($memberId, $userData->tenant_id, $id, $role)) {
             ResponseHelper::error('Failed to assign member to department', 400);
@@ -222,7 +251,9 @@ class Departments extends Controller
         if (!$this->userModel->getMemberById($memberId, $userData->tenant_id)) {
             ResponseHelper::error('Member not found or access denied', 404);
         }
-        $this->authorizeAction('members.update');
+        $this->authorizeAction('departments.manage');
+        $this->requireTenantDepartmentManager();
+        $this->requireTenantDepartmentManager();
         if (!$this->userModel->removeMemberFromDepartment($memberId, $userData->tenant_id, $id)) {
             ResponseHelper::error('Failed to remove member from department', 400);
         }

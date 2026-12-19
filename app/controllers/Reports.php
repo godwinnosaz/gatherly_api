@@ -14,7 +14,8 @@ class Reports extends Controller
     public function summary()
     {
         $userData = $this->RouteProtecion();
-        $this->authorizeAction('finance.account.manage');
+        $this->authorizeAction('reports.view');
+        $this->authorizeAction('finance.view');
         $tenantId = $userData->tenant_id;
 
         $branch = $this->getEffectiveBranchContext(true);
@@ -46,7 +47,7 @@ class Reports extends Controller
     public function finance()
     {
         $userData = $this->RouteProtecion();
-        $this->authorizeAction('finance.account.manage');
+        $this->authorizeAction('finance.view');
         $tenantId = $userData->tenant_id;
         $branch = $this->getEffectiveBranchContext(true);
         $branchId = $branch ? $branch->branch_id : null;
@@ -81,7 +82,7 @@ class Reports extends Controller
     public function attendance()
     {
         $userData = $this->RouteProtecion();
-        $this->authorizeAction('attendance.mark');
+        $this->authorizeAction('reports.view');
         $this->requireOrganizationWideReportAccess($userData);
         $tenantId = $userData->tenant_id;
 
@@ -110,6 +111,7 @@ class Reports extends Controller
     public function events()
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('reports.view');
         $this->requireOrganizationWideReportAccess($userData);
         $tenantId = $userData->tenant_id;
 
@@ -126,7 +128,7 @@ class Reports extends Controller
     public function departments()
     {
         $userData = $this->RouteProtecion();
-        $this->authorizeAction('finance.account.manage');
+        $this->authorizeAction('reports.view');
         $this->requireOrganizationWideReportAccess($userData);
         $tenantId = $userData->tenant_id;
 
@@ -143,6 +145,7 @@ class Reports extends Controller
     public function members()
     {
         $userData = $this->RouteProtecion();
+        $this->authorizeAction('reports.view');
         $this->requireOrganizationWideReportAccess($userData);
         $tenantId = $userData->tenant_id;
 
@@ -177,12 +180,12 @@ class Reports extends Controller
         }
         $branchId = null;
         if ($type === 'finance') {
-            $this->authorizeAction('finance.account.manage');
+            $this->authorizeAction('finance.view');
             $branch = $this->getEffectiveBranchContext(true);
             $branchId = $branch ? $branch->branch_id : null;
             $this->requireFinanceBranchScope($branchId, true);
         } elseif ($type === 'attendance') {
-            $this->authorizeAction('attendance.mark');
+            $this->authorizeAction('reports.view');
             $this->requireOrganizationWideReportAccess($userData);
         } else {
             $this->requireOrganizationWideReportAccess($userData);
@@ -275,7 +278,8 @@ class Reports extends Controller
 
     private function requireOrganizationWideReportAccess($userData)
     {
-        if (!Authorization::canAccessAllTenantBranches($userData->role ?? null)) {
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
             ResponseHelper::error('Organization-wide report access denied', 403);
         }
     }

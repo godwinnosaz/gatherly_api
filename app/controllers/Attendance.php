@@ -206,9 +206,10 @@ class Attendance extends Controller
 
     private function requireTenantWideAttendanceAccess($userData)
     {
-        $this->authorizeAction('attendance.mark');
-        if (!Authorization::canAccessAllTenantBranches($userData->role)) {
-            ResponseHelper::error('Attendance access is restricted until sessions and records have explicit branch or department scope', 403);
+        $this->authorizeAction('attendance.view');
+        $context = $this->getAuthenticatedContext();
+        if (($context['assignment']->scope_type ?? null) !== 'tenant') {
+            ResponseHelper::error('Organization-wide attendance access requires an organization-wide role assignment', 403);
         }
     }
 }

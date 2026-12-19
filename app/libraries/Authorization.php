@@ -21,6 +21,8 @@ class Authorization
         'platform.admins.manage',
         'platform.audit.read',
         'platform.diagnostics.read',
+        'platform.support.read',
+        'platform.support.manage',
         // Compatibility alias for existing entitlement management
         'entitlements.enterprise.manage',
     ];
@@ -30,7 +32,7 @@ class Authorization
         'organization.onboarding.manage' => ['super_admin', 'fellowship_admin'],
         'branches.manage' => ['super_admin', 'fellowship_admin'],
         'branches.assign' => ['super_admin', 'fellowship_admin', 'fellowship_coordinator'],
-        'branches.invite_admin' => ['super_admin', 'fellowship_coordinator'],
+        'branches.invite_admin' => ['super_admin'],
         'coordinators.manage' => ['super_admin'],
         'coordinators.view' => ['super_admin', 'pastor', 'fellowship_coordinator'],
         'network.overview' => ['super_admin', 'pastor', 'fellowship_coordinator'],

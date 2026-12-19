@@ -98,12 +98,29 @@ class Auth extends Controller
             if (!$tenant || (isset($tenant->status) && $tenant->status === 'suspended')) {
                 ResponseHelper::error('Invalid credentials', 401);
             }
+            $roleService = $this->getRolePermissionService();
+            $availableAssignments = $roleService->getUserAssignments(
+                (string) $user->tenant_id,
+                (string) ($user->user_id ?? $user->id)
+            );
+            if (!$availableAssignments) {
+                ResponseHelper::error('No active organization role is assigned to this account. Contact your church Super Admin.', 403);
+            }
+            $defaultAssignment = null;
+            foreach ($availableAssignments as $candidateAssignment) {
+                if ($candidateAssignment->role_key === 'super_admin' && $candidateAssignment->scope_type === 'tenant') {
+                    $defaultAssignment = $candidateAssignment;
+                    break;
+                }
+            }
+            $defaultAssignment = $defaultAssignment ?: $availableAssignments[0];
+
             $token = $this->createSessionToken('tenant', [
                 'user_id' => $user->user_id ?? $user->id,
                 'tenant_id' => $user->tenant_id,
                 'email' => $user->email,
-                'role' => $user->role,
-            ], 2 * 60 * 60);
+                'role' => $defaultAssignment->role_key,
+            ], 2 * 60 * 60, (int) $defaultAssignment->assignment_id);
 
             require_once APPROOT . '/services/BillingService.php';
             $billingService = new BillingService($this->userModel->db ?? null, $this->userModel);
@@ -121,8 +138,11 @@ class Auth extends Controller
                 ],
                 'tenant' => $tenant,
                 'organization' => $tenant,
-                'role' => $user->role,
-                'roles' => [$user->role],
+                'role' => $defaultAssignment->role_key,
+                'roles' => $availableAssignments,
+                'active_assignment' => $defaultAssignment,
+                'permissions' => $defaultAssignment->permissions,
+                'requires_role_selection' => count($availableAssignments) > 1,
                 'subscription' => $subStatus
             ]);
         } else {
@@ -143,7 +163,13 @@ class Auth extends Controller
         if (isset($userData->password)) {
             unset($userData->password);
         }
-        $role = $userData->role ?? null;
+        $context = $this->getAuthenticatedContext();
+        $activeAssignment = $context['assignment'];
+        $availableAssignments = $this->getRolePermissionService()->getUserAssignments(
+            (string) $userData->tenant_id,
+            (string) ($userData->user_id ?? $userData->id)
+        );
+        $role = $activeAssignment->role_key ?? null;
 
         require_once APPROOT . '/services/BillingService.php';
         $billingService = new BillingService($this->userModel->db ?? null, $this->userModel);
@@ -154,8 +180,47 @@ class Auth extends Controller
             'organization' => $tenant,
             'tenant' => $tenant,
             'role' => $role,
-            'roles' => $role ? [$role] : [],
+            'roles' => $availableAssignments,
+            'active_assignment' => $activeAssignment,
+            'permissions' => $activeAssignment->permissions ?? [],
             'subscription' => $subStatus
+        ]);
+    }
+
+    /**
+     * POST /api/auth/switch-role
+     * Switch the active tenant role for this authenticated session.
+     */
+    public function switchRole()
+    {
+        $user = $this->getAuthenticatedUser();
+        $context = $this->getAuthenticatedContext();
+        $data = $this->getData();
+        $assignmentId = filter_var($data['assignment_id'] ?? null, FILTER_VALIDATE_INT);
+        if (!$assignmentId || $assignmentId < 1) {
+            ResponseHelper::error('A valid assignment_id is required', 422);
+        }
+
+        $assignment = $this->getRolePermissionService()->setActiveAssignment(
+            (string) $context['claims']->sid,
+            (string) $context['tenant_id'],
+            (string) $context['user_id'],
+            (int) $assignmentId
+        );
+        if (!$assignment) {
+            ResponseHelper::error('That role assignment is unavailable or outside your organization', 403);
+        }
+
+        ResponseHelper::success('Active role switched successfully', [
+            'user_id' => $context['user_id'],
+            'active_assignment' => $assignment,
+            'role' => $assignment->role_key,
+            'permissions' => $assignment->permissions,
+            'dashboard_key' => $assignment->dashboard_key,
+            'scope' => [
+                'type' => $assignment->scope_type,
+                'id' => $assignment->scope_id
+            ]
         ]);
     }
 
@@ -240,13 +305,34 @@ class Auth extends Controller
             // Retrieve tenant/organization details
             $tenant = $this->userModel->getTenantById($tenantId);
 
-            // Generate JWT
+            // Resolve the role assignment created from the accepted invitation.
+            $roleService = $this->getRolePermissionService();
+            $availableAssignments = $roleService->getUserAssignments(
+                (string) $user->tenant_id,
+                (string) ($user->user_id ?? $user->id)
+            );
+            $activeAssignment = null;
+            foreach ($availableAssignments as $candidateAssignment) {
+                if (
+                    $candidateAssignment->role_key === $invite->role
+                    && $candidateAssignment->scope_type === ($invite->scope_type ?? (!empty($invite->branch_id) ? 'branch' : 'tenant'))
+                    && (string) $candidateAssignment->scope_id === (string) ($invite->scope_id ?? ($invite->branch_id ?? ''))
+                ) {
+                    $activeAssignment = $candidateAssignment;
+                    break;
+                }
+            }
+            if (!$activeAssignment) {
+                ResponseHelper::error('Invitation was accepted but its role assignment could not be activated', 500);
+            }
+
+            // Generate a session bound to the newly accepted role assignment.
             $token = $this->createSessionToken('tenant', [
                 'user_id' => $user->user_id ?? $user->id,
                 'tenant_id' => $user->tenant_id,
                 'email' => $user->email,
-                'role' => $user->role,
-            ], 2 * 60 * 60);
+                'role' => $activeAssignment->role_key,
+            ], 2 * 60 * 60, (int) $activeAssignment->assignment_id);
 
             ResponseHelper::success('Invite accepted successfully', [
                 'access_token' => $token,

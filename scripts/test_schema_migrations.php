@@ -26,8 +26,14 @@ $migrationDirectory = dirname(__DIR__) . '/app/database/migrations';
 $files = SchemaMigrationTools::migrationFiles($migrationDirectory);
 $names = array_map('basename', $files);
 
-migrationTestAssert('all 28 migrations have valid lexical execution order', count($files) === 28, $failures);
+migrationTestAssert('all 34 migrations have valid lexical execution order', count($files) === 34, $failures);
 migrationTestAssert('001a follows 001', $names[1] === '001a_normalize_departments_id_lengths.sql', $failures);
+migrationTestAssert(
+    '032 makes legacy branch administrator invitation Super Admin-only',
+    end($names) === '032_super_admin_only_branch_admin_invitations.sql' &&
+        strpos(file_get_contents($files[33]), 'is_tenant_assignable = 0') !== false,
+    $failures
+);
 SchemaMigrationTools::assertAppliedMigrationOrder(array_slice($names, 0, 3), $files);
 migrationTestAssert(
     'migration ledger must be a contiguous execution-order prefix',
@@ -260,6 +266,52 @@ foreach ($files as $file) {
         $failures
     );
 }
+
+$rbacMigrationSql = file_get_contents($migrationDirectory . '/027_tenant_dynamic_role_assignments.sql');
+$rbacMigration = SchemaMigrationTools::schemaExpectations($rbacMigrationSql);
+migrationTestAssert(
+    '027 creates tenant roles, permission links, assignments and role audit history',
+    isset($rbacMigration['tables']['tenant_roles']) &&
+        isset($rbacMigration['tables']['permissions']) &&
+        isset($rbacMigration['tables']['tenant_role_permissions']) &&
+        isset($rbacMigration['tables']['user_role_assignments']) &&
+        isset($rbacMigration['tables']['tenant_role_audit_logs']),
+    $failures
+);
+migrationTestAssert(
+    '027 enforces tenant ownership for role assignments and permission links',
+    isset($rbacMigration['tables']['tenant_roles']['constraints']['fk_tenant_roles_tenant']) &&
+        isset($rbacMigration['tables']['tenant_role_permissions']['constraints']['fk_tenant_role_permissions_role']) &&
+        isset($rbacMigration['tables']['user_role_assignments']['constraints']['fk_user_role_assignments_user']) &&
+        isset($rbacMigration['tables']['user_role_assignments']['constraints']['fk_user_role_assignments_role']),
+    $failures
+);
+migrationTestAssert(
+    '027 converts legacy role enums to extensible tenant role keys',
+    isset($rbacMigration['tables']['users']['columns']['role']) &&
+        $rbacMigration['tables']['users']['columns']['role']['type'] === 'VARCHAR(64)' &&
+        isset($rbacMigration['tables']['user_roles']['columns']['role']) &&
+        $rbacMigration['tables']['user_roles']['columns']['role']['type'] === 'VARCHAR(64)' &&
+        isset($rbacMigration['tables']['invitations']['columns']['role']) &&
+        $rbacMigration['tables']['invitations']['columns']['role']['type'] === 'VARCHAR(64)',
+    $failures
+);
+migrationTestAssert(
+    '027 persists the active role assignment on tenant sessions and invitations',
+    isset($rbacMigration['tables']['sessions']['columns']['active_role_assignment_id']) &&
+        isset($rbacMigration['tables']['sessions']['constraints']['fk_sessions_active_role_assignment']) &&
+        isset($rbacMigration['tables']['invitations']['columns']['role_id']) &&
+        isset($rbacMigration['tables']['invitations']['constraints']['fk_invitations_tenant_role']),
+    $failures
+);
+migrationTestAssert(
+    '027 keeps roles.manage non-delegable and excludes platform permissions',
+    strpos($rbacMigrationSql, "('roles.manage', 'roles', 'manage'") !== false &&
+        strpos($rbacMigrationSql, "('roles.manage', 'roles', 'manage', 'Create roles and assign permissions and users', 1, 0)") !== false &&
+        strpos($rbacMigrationSql, "p.permission_key <> 'tenants.create_fellowship'") !== false &&
+        strpos($rbacMigrationSql, "'entitlements.enterprise.manage'") === false,
+    $failures
+);
 migrationTestAssert(
     'all migration table and foreign-key dependencies are ordered',
     !migrationTestThrows(function () use ($files) {

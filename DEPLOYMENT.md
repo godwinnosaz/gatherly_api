@@ -40,3 +40,24 @@ Never automatically rerun a migration marked `running` or `failed`. Inspect the 
 ## Excluded from the release
 
 The archive omits local `app/config/local.php`, `.env` files, the historical database dump, local test logs, test scripts, development router, temporary SQL runner, generated ZIP backups, and local PHPUnit cache/results. Keep these files out of public hosting.
+
+
+## One-time Platform Owner API bootstrap
+
+The first Platform Owner is provisioned through `POST /api/platform/initialSetup` (not a standalone PHP file in `public/`). On the cPanel deployment, configure `PLATFORM_OWNER_SETUP_KEY_SHA256` as an entry in the `$productionEnvironment` array in the host-only `app/config/local.php` file (copied from `local.php.example`). Use the 64-character lowercase SHA-256 hash of the one-time setup key, never the raw key. The `local.php` loader exports array entries through `putenv`, `$_ENV`, and `$_SERVER`, which the main config reads. Do not add a second `define()` for this constant: `app/config/config.php` defines it once from the environment value. Do not put the raw key or verifier in Git, frontend environment variables, or a public file.
+
+The route additionally requires HTTPS, an approved frontend Origin, `APP_ENV=production`, and the approved production database name. It refuses to run if a Platform Owner or prior bootstrap audit record exists. After the first owner is created and sign-in is verified, remove the verifier entry from the host-only `local.php`; the route will then return HTTP 503 even before its database one-time guard is reached. The application does not automatically parse a `.env` file. Do not add the verifier to a tracked `.htaccess` file.
+
+
+## Platform Owner Console — support and operations release
+
+This release adds the extended platform operations endpoints and the tenant-facing support request workflow. It requires API and frontend deployment together.
+
+1. Back up the target database and deploy the API source, including migration `033_platform_support_tickets.sql`.
+2. Run the existing migration runner in the intended environment. For production, use the normal production migration procedure after backup and operator approval; do not use the integration-test switch.
+3. Deploy the matching frontend build.
+4. Sign in with the dedicated Platform Owner account and verify the organisation directory, billing analytics, diagnostics and support queue.
+5. Create a support request from an authenticated tenant workspace and verify it appears in the platform support queue. Test an internal note and confirm it is not visible from the tenant support page.
+6. Test suspension/reactivation only against a disposable test tenant. Verify that suspended tenant tokens are denied by the existing tenant authentication guard and that reactivation restores the previous active/trial status.
+
+The local integration-test database has migration 033 applied for validation. Production and `gatherly_local` were not modified. Platform billing figures are operational estimates from the transaction database and must be reconciled with gateway settlement records.

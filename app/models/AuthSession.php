@@ -29,10 +29,10 @@ class AuthSession
         $this->db->query("
             INSERT INTO sessions (
                 session_id, auth_scope, tenant_id, user_id, platform_user_id,
-                jti_hash, expires_at, created_at
+                active_role_assignment_id, jti_hash, expires_at, created_at
             ) VALUES (
                 :session_id, :auth_scope, :tenant_id, :user_id, :platform_user_id,
-                :jti_hash, FROM_UNIXTIME(:expires_at), NOW()
+                :active_role_assignment_id, :jti_hash, FROM_UNIXTIME(:expires_at), NOW()
             )
         ");
         $this->db->bind(':session_id', $data['session_id']);
@@ -40,6 +40,7 @@ class AuthSession
         $this->db->bind(':tenant_id', $data['tenant_id'] ?? null);
         $this->db->bind(':user_id', $data['user_id'] ?? null);
         $this->db->bind(':platform_user_id', $data['platform_user_id'] ?? null);
+        $this->db->bind(':active_role_assignment_id', $scope === 'tenant' ? ($data['active_role_assignment_id'] ?? null) : null);
         $this->db->bind(':jti_hash', $data['jti_hash']);
         $this->db->bind(':expires_at', (int) $data['expires_at']);
         return $this->db->execute();
@@ -49,7 +50,7 @@ class AuthSession
     {
         $ownerColumn = $this->assertScopeIdentity($scope, $identity);
         $this->db->query("
-            SELECT session_id
+            SELECT session_id, active_role_assignment_id
             FROM sessions
             WHERE session_id = :session_id
               AND auth_scope = :auth_scope

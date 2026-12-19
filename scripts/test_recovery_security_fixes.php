@@ -39,8 +39,8 @@ $checks = [
     'existing finance account permission excludes ordinary members' =>
         Authorization::can('finance_officer', 'finance.account.manage')
         && !Authorization::can('member', 'finance.account.manage'),
-    'finance report actions require finance permission and branch guard' =>
-        substr_count($reportsSource, "authorizeAction('finance.account.manage')") >= 3
+    'finance report actions require finance-view permission and branch guard' =>
+        substr_count($reportsSource, "authorizeAction('finance.view')") >= 3
         && strpos($reportsSource, '$this->requireFinanceBranchScope($branchId, true);') !== false
         && strpos($reportsSource, '$this->requireOrganizationWideReportAccess($userData);') !== false,
     'finance intelligence requires finance permission and branch guard' =>

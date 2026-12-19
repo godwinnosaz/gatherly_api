@@ -156,7 +156,7 @@ class Auth extends Controller
      */
     public function me()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         
         // Fetch additional organization details if needed
         $tenant = $this->userModel->getTenantById($userData->tenant_id);

@@ -45,7 +45,7 @@ class Billing extends Controller
      */
     public function status()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.view');
 
         try {
@@ -63,7 +63,7 @@ class Billing extends Controller
      */
     public function initializeCheckout()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.manage');
         $data = $this->getData();
 
@@ -110,7 +110,7 @@ class Billing extends Controller
      */
     public function verifyPayment($ref = null)
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.view');
 
         if (!$ref) {
@@ -136,7 +136,7 @@ class Billing extends Controller
      */
     public function cancel()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.manage');
         $data = $this->getData();
 
@@ -161,7 +161,7 @@ class Billing extends Controller
      */
     public function history()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.view');
 
         $limit = isset($_GET['limit']) ? max(1, min(100, (int)$_GET['limit'])) : 50;
@@ -181,7 +181,7 @@ class Billing extends Controller
      */
     public function network()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.network.manage');
 
         try {
@@ -199,7 +199,7 @@ class Billing extends Controller
      */
     public function networkPreviewTransition()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.network.manage');
         $data = $this->getData();
 
@@ -223,7 +223,7 @@ class Billing extends Controller
      */
     public function networkConfirmTransition()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.network.manage');
         $data = $this->getData();
 
@@ -259,7 +259,7 @@ class Billing extends Controller
      */
     public function setBranchBillingMode()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.network.manage');
         $data = $this->getData();
         $branchTenantId = trim((string)($data['branch_tenant_id'] ?? ''));
@@ -295,7 +295,7 @@ class Billing extends Controller
      */
     public function inviteBranchAdministrator()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.network.manage');
         $data = $this->getData();
 
@@ -411,7 +411,7 @@ class Billing extends Controller
      */
     public function detachBranch()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.network.manage');
         $data = $this->getData();
 
@@ -451,7 +451,7 @@ class Billing extends Controller
 
     public function entitlements()
     {
-        $userData = $this->RouteProtecion();
+        $userData = $this->RouteProtecion(true);
         $this->authorizeAction('billing.view');
         require_once APPROOT . '/services/EntitlementService.php';
         $entitlementService = new EntitlementService($this->userModel->db ?? null, $this->billingService);
@@ -476,7 +476,7 @@ class Billing extends Controller
             $actorId = $platformUser->platform_user_id;
             $actorRole = $platformUser->role;
         } else {
-            $userData = $this->RouteProtecion();
+            $userData = $this->RouteProtecion(true);
             $this->authorizeAction('entitlements.enterprise.manage');
             $actorId = $userData->user_id ?? $userData->id;
             $actorRole = $userData->role;

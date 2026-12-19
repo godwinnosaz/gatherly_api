@@ -49,6 +49,7 @@ class Roles extends Controller
     public function myRole()
     {
         $context = $this->getAuthenticatedContext();
+        $this->requireActiveSubscription();
         $service = $this->getRolePermissionService();
         ResponseHelper::success('User role assignments retrieved successfully', [
             'active_assignment' => $context['assignment'],

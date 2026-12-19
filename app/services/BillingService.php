@@ -313,6 +313,9 @@ class BillingService
             $effectiveStatus = 'expired';
             $isExpired = true;
         }
+        if (in_array(strtolower((string) $effectiveStatus), ['expired', 'past_due', 'unpaid', 'cancelled', 'canceled'], true)) {
+            $isExpired = true;
+        }
 
         // 3-days or fewer warning calculation
         $isFinalWarning = ($isTrialActive && $trialSecondsRemaining <= (3 * 86400) && $trialSecondsRemaining > 0);
@@ -446,6 +449,19 @@ class BillingService
 
         if ($tenantId === '' || $userId === '') {
             throw new InvalidArgumentException('Tenant ID and User ID are required');
+        }
+
+        // Reconcile old pending checkouts before allowing another subscription payment.
+        // A still-open checkout is protected from duplicate payment for 30 minutes;
+        // older abandoned/closed sessions are expired by getPaymentHistory().
+        $this->getPaymentHistory($tenantId, 100);
+        $this->db->query("SELECT payment_id FROM payment_transactions
+                          WHERE tenant_id = :tenant_id AND status = 'pending'
+                            AND created_at >= DATE_SUB(NOW(), INTERVAL 30 MINUTE)
+                          ORDER BY created_at DESC LIMIT 1");
+        $this->db->bind(':tenant_id', $tenantId);
+        if ($this->db->single()) {
+            throw new RuntimeException('A subscription checkout is already pending. Verify or complete that payment before starting another checkout.');
         }
 
         // Resolve whether this tenant is a child branch before accepting a plan.
@@ -605,12 +621,19 @@ class BillingService
                     $payloadHash = hash('sha256', json_encode($session));
                     $eventId = 'evt_poll_' . bin2hex(random_bytes(8));
                     $this->activateSubscriptionForTransaction($tx, $session, $eventId, 'bachs', $payloadHash);
-
-                    // Re-query updated record
-                    $this->db->query("SELECT * FROM payment_transactions WHERE id = :id LIMIT 1");
+                } elseif (in_array($remoteStatus, ['expired', 'cancelled', 'canceled', 'failed', 'declined'], true)) {
+                    $this->db->query("UPDATE payment_transactions
+                                      SET status = :status, updated_at = NOW()
+                                      WHERE id = :id AND status = 'pending'");
+                    $this->db->bind(':status', $remoteStatus === 'canceled' ? 'cancelled' : $remoteStatus);
                     $this->db->bind(':id', $tx->id);
-                    $tx = $this->db->single();
+                    $this->db->execute();
                 }
+
+                // Re-query updated record after a terminal or successful gateway result.
+                $this->db->query("SELECT * FROM payment_transactions WHERE id = :id LIMIT 1");
+                $this->db->bind(':id', $tx->id);
+                $tx = $this->db->single();
             } catch (Throwable $e) {
                 error_log("Bachs live status check notice: " . $e->getMessage());
             }
@@ -640,6 +663,31 @@ class BillingService
      */
     public function getPaymentHistory($tenantId, $limit = 50)
     {
+        $tenantId = trim((string) $tenantId);
+
+        // Ask the gateway about pending transactions first. A successful payment
+        // is activated before any stale-session cleanup is applied.
+        $this->db->query("SELECT transaction_ref FROM payment_transactions
+                          WHERE tenant_id = :tenant_id AND status = 'pending'
+                          ORDER BY created_at DESC LIMIT 100");
+        $this->db->bind(':tenant_id', $tenantId);
+        $pendingTransactions = $this->db->resultSet();
+        foreach ($pendingTransactions ?: [] as $pending) {
+            if (!empty($pending->transaction_ref)) {
+                $this->getPaymentStatus($pending->transaction_ref, $tenantId);
+            }
+        }
+
+        // Abandoned checkout sessions must never permanently prevent renewal.
+        // Sessions older than 30 minutes are no longer considered active checkout locks.
+        $this->db->query("UPDATE payment_transactions
+                          SET status = 'expired', updated_at = NOW()
+                          WHERE tenant_id = :tenant_id
+                            AND status = 'pending'
+                            AND created_at < DATE_SUB(NOW(), INTERVAL 30 MINUTE)");
+        $this->db->bind(':tenant_id', $tenantId);
+        $this->db->execute();
+
         $this->db->query("
             SELECT payment_id, transaction_ref, plan_key, billing_frequency, amount, currency, status, gateway, gateway_reference, paid_at, created_at
             FROM payment_transactions
@@ -647,8 +695,8 @@ class BillingService
             ORDER BY created_at DESC
             LIMIT :limit
         ");
-        $this->db->bind(':tenant_id', trim((string)$tenantId));
-        $this->db->bind(':limit', (int)$limit, PDO::PARAM_INT);
+        $this->db->bind(':tenant_id', $tenantId);
+        $this->db->bind(':limit', (int) $limit, PDO::PARAM_INT);
         $records = $this->db->resultSet();
 
         return array_map(function ($row) {
@@ -658,7 +706,7 @@ class BillingService
                 'plan_key' => $row->plan_key,
                 'plan_name' => ucfirst($row->plan_key),
                 'billing_frequency' => $row->billing_frequency,
-                'amount' => (float)$row->amount,
+                'amount' => (float) $row->amount,
                 'currency' => $row->currency,
                 'status' => $row->status,
                 'gateway' => $row->gateway,
@@ -668,7 +716,6 @@ class BillingService
             ];
         }, $records ?: []);
     }
-
     /**
      * Process official VPay Webhook payload.
      * Authenticates JWT header against configured secret key.

@@ -19,6 +19,7 @@ $communicationSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Co
 $regionsSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Regions.php');
 $entitlementSource = file_get_contents(dirname(__DIR__) . '/app/services/EntitlementService.php');
 $baseControllerSource = file_get_contents(dirname(__DIR__) . '/app/libraries/Controller.php');
+$usersSource = file_get_contents(dirname(__DIR__) . '/app/controllers/Users.php');
 
 $hasMachineLocalConfig = file_exists(dirname(__DIR__) . '/app/config/local.php');
 
@@ -73,6 +74,19 @@ $checks = [
         && strpos($financeModelSource, 'if ($role !== \'regional_supervisor\')') !== false,
     'unused legacy credential-bearing payment helper is absent' =>
         strpos($baseControllerSource, 'function vergeAuth_v134') === false,
+    'all tenant-authorized non-billing actions enforce active subscription centrally' =>
+        strpos($baseControllerSource, 'billingRecoveryActions') !== false
+        && strpos($baseControllerSource, 'public function RouteProtecion(bool $allowExpiredSubscription = false)') !== false
+        && strpos($baseControllerSource, '$this->requireActiveSubscription();') !== false
+        && strpos($baseControllerSource, '$this->requireActiveSubscription();') !== false
+        && strpos($baseControllerSource, "['billing.view', 'billing.manage']") !== false,
+    'expired subscription states set the authoritative is_expired flag' =>
+        strpos(file_get_contents(dirname(__DIR__) . '/app/services/BillingService.php'), "['expired', 'past_due', 'unpaid', 'cancelled', 'canceled']") !== false,
+    'abandoned pending checkouts expire after gateway reconciliation' =>
+        strpos(file_get_contents(dirname(__DIR__) . '/app/services/BillingService.php'), 'DATE_SUB(NOW(), INTERVAL 30 MINUTE)') !== false
+        && strpos(file_get_contents(dirname(__DIR__) . '/app/services/BillingService.php'), '$this->getPaymentHistory($tenantId, 100);') !== false,
+    'all authenticated chat operations enforce subscription access' =>
+        substr_count($usersSource, '$this->requireActiveSubscription();') >= 6,
 ];
 
 $failed = [];

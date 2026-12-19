@@ -18,6 +18,7 @@ class Users extends Controller
     public function chats()
     {
         $user = $this->getAuthenticatedContext();
+        $this->requireActiveSubscription();
         $sentData = $this->getData();
         $userId2 = trim((string) ($sentData['userId2'] ?? ''));
 
@@ -39,6 +40,7 @@ class Users extends Controller
     public function chatsunread_count()
     {
         $user = $this->getAuthenticatedContext();
+        $this->requireActiveSubscription();
         $count = $this->userModel->getUnreadMessageCount($user['user_id'], $user['tenant_id']);
         ResponseHelper::success('Unread count retrieved', ['count' => $count]);
     }
@@ -46,6 +48,7 @@ class Users extends Controller
     public function messagesread()
     {
         $user = $this->getAuthenticatedContext();
+        $this->requireActiveSubscription();
         $data = $this->getData();
         $chatId = $data['chatId'] ?? null;
 
@@ -60,6 +63,7 @@ class Users extends Controller
     public function chatsuser()
     {
         $user = $this->getAuthenticatedContext();
+        $this->requireActiveSubscription();
         $chats = $this->userModel->getChatsByUserId($user['user_id'], $user['tenant_id']);
         ResponseHelper::success('Chats retrieved', $chats);
     }
@@ -67,6 +71,7 @@ class Users extends Controller
     public function messages()
     {
         $user = $this->getAuthenticatedContext();
+        $this->requireActiveSubscription();
         $data = $this->getData();
         $success = $this->userModel->savePersonalMessage($data, $user['user_id'], $user['tenant_id']);
         if ($success) {
@@ -79,6 +84,7 @@ class Users extends Controller
     public function messagesget()
     {
         $user = $this->getAuthenticatedContext();
+        $this->requireActiveSubscription();
         $data = $this->getData();
         $chatId = $data['chatId'] ?? null;
         if (!$chatId) ResponseHelper::error('chatId is required', 400);

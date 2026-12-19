@@ -26,12 +26,12 @@ $migrationDirectory = dirname(__DIR__) . '/app/database/migrations';
 $files = SchemaMigrationTools::migrationFiles($migrationDirectory);
 $names = array_map('basename', $files);
 
-migrationTestAssert('all 34 migrations have valid lexical execution order', count($files) === 34, $failures);
+migrationTestAssert('all 35 migrations have valid lexical execution order', count($files) === 35, $failures);
 migrationTestAssert('001a follows 001', $names[1] === '001a_normalize_departments_id_lengths.sql', $failures);
 migrationTestAssert(
     '032 makes legacy branch administrator invitation Super Admin-only',
-    end($names) === '032_super_admin_only_branch_admin_invitations.sql' &&
-        strpos(file_get_contents($files[33]), 'is_tenant_assignable = 0') !== false,
+    in_array('032_super_admin_only_branch_admin_invitations.sql', $names, true) &&
+        strpos(file_get_contents($migrationDirectory . '/032_super_admin_only_branch_admin_invitations.sql'), 'is_tenant_assignable = 0') !== false,
     $failures
 );
 SchemaMigrationTools::assertAppliedMigrationOrder(array_slice($names, 0, 3), $files);

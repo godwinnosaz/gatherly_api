@@ -15,6 +15,7 @@ class Controller
     protected $projectId;
     protected $serviceAccount;
     private $authenticatedContext;
+    private $subscriptionAccessChecked = false;
     protected $platformUserModel;
     protected $authSessionModel;
     protected $auditService;
@@ -1941,9 +1942,13 @@ return $response;
 
 
     //JWT::decode($bearer,'secret_server_key'.date("H"))
-    public function RouteProtecion()
+    public function RouteProtecion(bool $allowExpiredSubscription = false)
     {
-        return $this->getAuthenticatedUser();
+        $userData = $this->getAuthenticatedUser();
+        if (!$allowExpiredSubscription) {
+            $this->requireActiveSubscription();
+        }
+        return $userData;
     }
 
     protected function getAuthSessionModel()
@@ -2239,6 +2244,16 @@ return $response;
         if (!$this->getRolePermissionService()->hasPermission($context['assignment'] ?? null, (string) $action)) {
             ResponseHelper::error('Unauthorized', 403);
         }
+
+        // Expired tenants retain access to billing status/history and checkout only.
+        // Every other tenant-authorized action is blocked centrally, so CRUD cannot
+        // bypass subscription enforcement merely because a controller omitted a
+        // feature-specific requireActiveSubscription() call.
+        $billingRecoveryActions = ['billing.view', 'billing.manage'];
+        if (!in_array((string) $action, $billingRecoveryActions, true) && !$this->subscriptionAccessChecked) {
+            $this->requireActiveSubscription();
+        }
+
         return true;
     }
 
@@ -2287,6 +2302,7 @@ return $response;
                 (isset($claims->aud) && $claims->aud === 'gatherly:platform') ||
                 (isset($claims->type) && $claims->type === 'platform')
             )) {
+                $this->subscriptionAccessChecked = true;
                 return ['status' => 'exempt', 'is_platform' => true];
             }
         }
@@ -2311,7 +2327,7 @@ return $response;
             $effectiveStatus = 'active';
         }
 
-        if ($effectiveStatus === 'expired' || $effectiveStatus === 'past_due' || $effectiveStatus === 'unpaid') {
+        if (in_array($effectiveStatus, ['expired', 'past_due', 'unpaid', 'cancelled', 'canceled'], true)) {
             ResponseHelper::send(false, 'Your Gatherly subscription has expired. Please renew your subscription to continue accessing organization features.', [
                 'error_code' => 'SUBSCRIPTION_EXPIRED',
                 'subscription_status' => $effectiveStatus,
@@ -2345,6 +2361,7 @@ return $response;
             }
         }
 
+        $this->subscriptionAccessChecked = true;
         return $subStatus;
     }
 
